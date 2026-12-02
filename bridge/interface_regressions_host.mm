@@ -44,6 +44,37 @@ int main(int argc,char **argv) {@autoreleasepool {
  else setenv("NATIVE_METAL_SINGLE_SAMPLE",single?"1":"0",1);
  id<MTLDevice> dev=native_bridge_metal_open(argv[1],argv[2],0,absent);CHECK(dev);
  id<MTLCommandQueue> queue=[dev newCommandQueue];CHECK(queue);
+ // The glyph path uploads through the options selector with None, including
+ // nonzero source/destination offsets and row padding. Read it back through the
+ // options selector too; an omitted void selector otherwise completes unchanged.
+ {
+  constexpr NSUInteger row=256,rows=4,offset=256;
+  auto input=[dev newBufferWithLength:offset+row*rows options:MTLResourceStorageModeShared];
+  auto output=[dev newBufferWithLength:offset+row*rows options:MTLResourceStorageModeShared];CHECK(input && output);
+  memset(input.contents,0x39,input.length);memset(output.contents,0xe7,output.length);
+  for(unsigned y=0;y<rows;y++)for(unsigned x=0;x<7;x++)((uint8_t *)input.contents)[offset+y*row+x]=(uint8_t)(x*29+y*7);
+  auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatA8Unorm width:16 height:8 mipmapped:NO];
+  td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;auto atlas=[dev newTextureWithDescriptor:td];CHECK(atlas);
+  uint8_t initial[16*8];memset(initial,0xcd,sizeof initial);[atlas replaceRegion:MTLRegionMake2D(0,0,16,8) mipmapLevel:0 withBytes:initial bytesPerRow:16];
+  auto commands=[queue commandBuffer];auto blit=[commands blitCommandEncoder];
+  CHECK([blit respondsToSelector:@selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:)]);
+  [blit copyFromBuffer:input sourceOffset:offset sourceBytesPerRow:row sourceBytesPerImage:row*rows sourceSize:MTLSizeMake(7,rows,1)
+    toTexture:atlas destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(3,2,0) options:MTLBlitOptionNone];
+  [blit copyFromTexture:atlas sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(3,2,0) sourceSize:MTLSizeMake(7,rows,1)
+    toBuffer:output destinationOffset:offset destinationBytesPerRow:row destinationBytesPerImage:row*rows options:MTLBlitOptionNone];
+  [blit endEncoding];[commands commit];[commands waitUntilCompleted];CHECK(commands.status==MTLCommandBufferStatusCompleted);
+  const auto bytes=(const uint8_t *)output.contents;
+  for(unsigned at=0;at<output.length;at++) {
+   const bool copied=at>=offset && (at-offset)/row<rows && (at-offset)%row<7;
+   CHECK(bytes[at]==(copied?((const uint8_t *)input.contents)[at]:0xe7));
+  }
+  uint8_t got[sizeof initial];[atlas getBytes:got bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,16,8) mipmapLevel:0];
+  for(unsigned y=0;y<8;y++)for(unsigned x=0;x<16;x++)CHECK(got[y*16+x]==(x>=3 && x<10 && y>=2 && y<6?(uint8_t)((x-3)*29+(y-2)*7):0xcd));
+  auto refused=[queue commandBuffer];blit=[refused blitCommandEncoder];
+  [blit copyFromBuffer:input sourceOffset:offset sourceBytesPerRow:row sourceBytesPerImage:row*rows sourceSize:MTLSizeMake(7,rows,1)
+    toTexture:atlas destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(3,2,0) options:(MTLBlitOption)8];
+  [blit endEncoding];[refused commit];[refused waitUntilCompleted];CHECK(refused.status==MTLCommandBufferStatusError);
+ }
  // Automatic heaps reclaim their ranges while aliasable objects remain alive.
  auto hd=[MTLHeapDescriptor new];hd.size=65536;hd.storageMode=MTLStorageModePrivate;
  auto heap=[dev newHeapWithDescriptor:hd];CHECK(heap);

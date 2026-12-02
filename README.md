@@ -14,27 +14,12 @@ The five UniXNU runtime and translator changes are maintained directly in `UniXN
 - Zero-copy in-place linear textures (with `VK_EXT_attachment_feedback_loop_layout`) over imported host memory.
 - Entry-return floor tail guard across translator shader stages.
 
-## Render worker scheduling
-
-The render server installs user-interactive host QoS on its runtime workers before
-opening the device returns. Submission, completion, pool allocation and retirement
-therefore run in the compositor's scheduling class. Other clients retain the host
-default. The C bridge offers `nmb_device_open_with_worker_start` for a process-lifetime,
-thread-safe callback; ordinary `nmb_device_open` preserves its existing behavior.
-The callback runs once per device worker, before ready notification and first work.
-Compiler and cache helper threads retain their own scheduling policy. The Darwin
-fence watcher inherits the requesting completion thread's QoS and relative priority.
-
-After the encoder adopts CoreAnimation's scheduling policy, it transfers that
-policy to the four runtime workers as well. A QoS request alone leaves these
-workers below the encoder's fixed-priority or time-constraint scheduling class.
-The process owns a bounded set of Mach thread rights, retries a failed policy
-application, and replaces dead rights after a failed device open. Thread policy
-changes occur once after the reference becomes available; the Rust bridge and
-cache identity remain unchanged. `bridge/render_worker_scheduling_host.cpp`
-covers late registration, retry, dead workers, duplicate rights and the bound.
-
 ## Bridge architecture
+
+Both buffer/texture blit selectors with `options:MTLBlitOptionNone` enter the
+same validated copy path as their no-options forms. Unity uses the options
+selector for dynamic glyph atlas uploads. Unsupported aspect/layout options
+refuse the affected command instead of returning through a void no-op.
 
 Indirect buffer and texture declarations, heap declarations, encoder barriers, concurrent compute and queue enqueueing use the runtime public APIs. Commands retain both Objective-C resource owners and consumer placement leases until real GPU completion. Native IOSurface writes are marked across render attachments, resolves, blits and shader-write bindings; ordinary commands keep upstream scheduling behavior.
 
@@ -44,18 +29,23 @@ Binary archives and the read-only system cache populate the runtime cache direct
 
 ## Validation
 
-Command-buffer callback state and in-flight surface leases use separate private
-mutexes. A consumer can hold the command buffer's Objective-C monitor while
-waiting for completion without blocking scheduling or retirement. Handlers and
-IOSurface releases run outside the private locks.
+Command-buffer callback state uses a private mutex. Consumers can hold the
+command buffer's Objective-C monitor while waiting for scheduling or completion;
+callbacks run outside the private mutex. The scheduling flag is atomic because
+status queries read it concurrently with callback delivery.
 
-On Linux, `python3 tools/test-command-buffer-monitor.py` exercises the actual
-scheduling method with a caller-held monitor, with and without a handler, and
-checks callback reentry. `python3 tools/test-surface-retirement-monitor.py`
-exercises actual retirement with empty and shared surface leases, checks balanced
-release and repeated cleanup, and verifies releases run outside the private lock.
-Both accept `--source FILE` to reproduce the failure on a previous frontend.
+`python3 tools/test-command-buffer-monitor.py` executes the actual `didSchedule`
+method on Linux with libobjc and small array/dispatch peers. It covers a caller-held
+monitor with and without a scheduled handler, and callback reentry into the
+private mutex. `--source FILE` runs the same reproducer against an older frontend.
+The Metal host suite's `scheduled_host.mm` also covers caller-held monitors for
+successful and refused command buffers with and without scheduled handlers.
 
 Host regression tests cover descriptor-index exhaustion and retirement, completion timeouts, concurrent cache imports, cache ownership checks, heap placement, indirect declarations, texture views and heap retention behind an unsignaled event.
+
+`python3 tools/test-blit-options.py` executes the actual options methods with
+Linux/libobjc recording peers, checking both directions, all copy-layout fields
+and unsupported-option refusal. The Metal interface suite tests an offset,
+row-padded A8 subregion round trip and untouched bytes outside it.
 
 End-to-end macOS 27.3 (`26C5035r`) rendering, live window dragging, zero-copy host-import linear textures and fault-free SMMU/GPU execution have been validated on `sheng` (Adreno 740).
