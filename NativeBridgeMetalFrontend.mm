@@ -1095,6 +1095,7 @@ static void waitForResource(id resource);
 @property(nonatomic) NSUInteger heapOffset;
 // A surface import's own surface object, which the runtime buffer retains until it is freed (surfaceBuffer); nullptr otherwise.
 @property(nonatomic) IOSurfaceRef importedSurface;
+@property(nonatomic) BOOL ownsSurfaceUse;
 @end
 @interface NBTexture : NBObject
 @property(nonatomic) NmbTexture *handle;
@@ -1111,7 +1112,7 @@ static void waitForResource(id resource);
 @property(nonatomic) BOOL counted;   // its surface counted in use (countUse)
 - (void)countUse;
 @end
-// The render server counts the surfaces it textures in use while the textures live (countUse).
+// The render server counts a surface in use while it has a texture or a video import.
 static const bool gCountsSurfaceUse=nativeIsRenderServer();
 // A no-copy import keeps its pages until the runtime frees it, which can be after the buffer object goes (a command buffer still using
 // it). The owner's release (Metal's deallocator, an IOSurface's mapping) waits for that, as Metal's does: run earlier, the owner could
@@ -1123,6 +1124,10 @@ static void releaseBlock(void *context,void *pointer,uint64_t length) {
  void (^deallocator)(void *,NSUInteger)=(__bridge_transfer void (^)(void *,NSUInteger))context;deallocator(pointer,(NSUInteger)length);
 }
 static void releaseSurface(void *context,void *,uint64_t) {DetailSpan timing(7,(uintptr_t)context);gSurfaceImportsReleased++;CFRelease((IOSurfaceRef)context);}
+static void releaseVideoSurface(void *context,void *pointer,uint64_t length) {
+ IOSurfaceDecrementUseCount((IOSurfaceRef)context);
+ releaseSurface(context,pointer,length);
+}
 @implementation NBBuffer {
  uint8_t _purgeCounted;   // which of gPurgeable[3] and [4] counts its bytes (0: neither)
 }
@@ -1165,6 +1170,8 @@ static std::mutex gSurfaceImportLock;
 // import's own retain is the only one left once the surface is gone), and everything held goes back when the system reports memory
 // pressure. No count or age limit: held imports whose surface is gone are let go at the next import, at every command buffer's
 // completion and on memory pressure (native_bridge_metal_trim_surface_imports).
+// Recyclable video frames use only the weak cache. Their import owns the use
+// count until the last texture and GPU command drops the mapping.
 #include <map>
 #include <tuple>
 struct HeldImport {NBBuffer *buffer;IOSurfaceRef surface;};
@@ -1265,11 +1272,22 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
  std::lock_guard<std::mutex> lock(gSurfaceImportLock);
  if(!gSurfaceImports)gSurfaceImports=[NSMapTable strongToWeakObjectsMapTable];
  NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
- if(buffer){if(key)holdImport(value.identity,value.address,value.bytes,buffer,gone);return buffer;}
+ if(buffer){if(!buffer.ownsSurfaceUse)holdImport(value.identity,value.address,value.bytes,buffer,gone);return buffer;}
+ const uint32_t format=IOSurfaceGetPixelFormat(surface);
+ const bool video=TARGET_OS_IOS && gCountsSurfaceUse &&
+  (format==0x34323076 || format==0x34323066 || format==0x78343230 || format==0x78663230); // 420v, 420f, x420, xf20
  // The surface keeps its CPU mapping (the imported pages) until the import is freed.
- NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,releaseSurface,(void *)CFRetain(surface));
- if(!handle){CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
+ if(video)IOSurfaceIncrementUseCount(surface);
+ NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,
+  video?releaseVideoSurface:releaseSurface,(void *)CFRetain(surface));
+ if(!handle) {
+  if(video)IOSurfaceDecrementUseCount(surface);
+  CFRelease(surface);
+  NBLOG(@"native-metal: surface import refused: %@",lastError());
+  return nil;
+ }
  gSurfaceImportsMade++;buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;buffer.importedSurface=surface;
+ buffer.ownsSurfaceUse=video;
  if(key) {
   // Associations whose import is gone are pruned whenever the table has doubled since the last pruning; a live one is never evicted.
   if(gSurfaceImports.count>=gSurfaceImportsPruned) {
@@ -1278,7 +1296,7 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
    gSurfaceImportsPruned=MAX(gSurfaceImports.count*2,(NSUInteger)64);
   }
   [gSurfaceImports setObject:buffer forKey:key];
-  holdImport(value.identity,value.address,value.bytes,buffer,gone);
+  if(!video)holdImport(value.identity,value.address,value.bytes,buffer,gone);
  }
  return buffer;
 }
@@ -1416,7 +1434,7 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
  // What it was made of (a viewed texture, a buffer, a heap) may be discarded now: the age timer runs again if that waits for it.
  if(_parent || _parentHeap || _buffer)armPurgeAge();
 }
-- (void)countUse {if(_surface && !_counted && gCountsSurfaceUse){IOSurfaceIncrementUseCount(_surface);_counted=YES;}}
+- (void)countUse {if(_surface && !_counted && gCountsSurfaceUse && !_buffer.ownsSurfaceUse){IOSurfaceIncrementUseCount(_surface);_counted=YES;}}
 - (MTLTextureType)textureType {return (MTLTextureType)_descriptor.type;}
 - (MTLPixelFormat)pixelFormat {return (MTLPixelFormat)(_pvrtc?_pvrtc:_descriptor.format);}
 - (NSUInteger)width {return _descriptor.width;}
