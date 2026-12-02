@@ -36,7 +36,6 @@ extern "C" void _Block_object_assign(void *to, const void *from, int) {*(const v
 extern "C" void _Block_object_dispose(const void *, int) {}
 using NSUInteger=unsigned long;
 constexpr bool YES=true;
-#define nil ((id)0)
 struct Enumeration {NSUInteger state;id *itemsPtr;NSUInteger *mutationsPtr;NSUInteger extra[5];};
 @protocol MTLCommandBuffer @end
 using MTLCommandBufferHandler=void (^)(id<MTLCommandBuffer>);

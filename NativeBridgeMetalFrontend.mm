@@ -2234,6 +2234,11 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
 @end
 
 @interface NBCommandBuffer : NBObject {
+@private
+ // Consumers may hold @synchronized(commandBuffer) across a completion wait.
+ // Scheduling and completion must never acquire that public object's monitor.
+ std::mutex _callbackLock;
+ std::atomic<bool> _schedulingDelivered;
 @public
  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
  uint64_t createdUs;
@@ -2264,7 +2269,6 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
 - (void)watchTexture:(NBTexture *)texture;
 @property(nonatomic,strong) dispatch_group_t handlers;
 @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
-@property(nonatomic) BOOL schedulingDelivered;
 // NATIVE_METAL_DUMP_CB: the textures this command buffer wrote, met while it was encoded (dumpTargets), the render pass's attachments
 // waiting for their encoder (dumpPending), how many passes and kernels it encoded so far, and whether it is the plugin's own readback.
 @property(nonatomic,strong) NSMutableArray *dumpTargets,*dumpPending;
@@ -3247,6 +3251,23 @@ static uint64_t encodeCommandOf(id object) {
  ENCODE([self check:nmb_blit_texture_to_buffer(self.handle,[(NBTexture *)s handle],slice,level,a.data(),size.data(),[(NBBuffer *)d handle],o,row,image)
                 what:"copyFromTexture:toBuffer:"]);
 }
+// Unity's dynamic glyph uploader uses the options selector even for None.
+// Protocol signatures can reach NSObject forwarding as a silent void no-op;
+// both public selectors must enter the same validated recording path.
+- (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)o sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)image
+            sourceSize:(MTLSize)z toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level
+     destinationOrigin:(MTLOrigin)origin options:(MTLBlitOption)options {
+ if(options!=MTLBlitOptionNone){[self.commandBuffer refuse:@"buffer-to-texture blit options are unsupported"];return;}
+ [self copyFromBuffer:s sourceOffset:o sourceBytesPerRow:row sourceBytesPerImage:image sourceSize:z
+           toTexture:d destinationSlice:slice destinationLevel:level destinationOrigin:origin];
+}
+- (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)origin sourceSize:(MTLSize)z
+               toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)o destinationBytesPerRow:(NSUInteger)row destinationBytesPerImage:(NSUInteger)image
+                options:(MTLBlitOption)options {
+ if(options!=MTLBlitOptionNone){[self.commandBuffer refuse:@"texture-to-buffer blit options are unsupported"];return;}
+ [self copyFromTexture:s sourceSlice:slice sourceLevel:level sourceOrigin:origin sourceSize:z
+             toBuffer:d destinationOffset:o destinationBytesPerRow:row destinationBytesPerImage:image];
+}
 - (void)generateMipmapsForTexture:(id<MTLTexture>)t {
  if(![self textures:NB_OBJECTS(t) count:1])return;
  // A refusal names the texture's pixel format, type and levels: what decides whether the runtime can filter it.
@@ -3504,16 +3525,15 @@ static void dumpReadback(NBCommandBuffer *source,uint64_t appIndex) {
 // IOGPUMetalCommandBuffer's userDictionary: a mutable dictionary per command buffer, which MPS keeps its per-buffer state in (nil lost it).
 static char kUserDictionaryKey;
 - (id)userDictionary {
- @synchronized(self) {
-  NSMutableDictionary *dictionary=objc_getAssociatedObject(self,&kUserDictionaryKey);
-  if(!dictionary){dictionary=[NSMutableDictionary dictionary];objc_setAssociatedObject(self,&kUserDictionaryKey,dictionary,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-  return dictionary;
- }
+ std::lock_guard<std::mutex> lock(_callbackLock);
+ NSMutableDictionary *dictionary=objc_getAssociatedObject(self,&kUserDictionaryKey);
+ if(!dictionary){dictionary=[NSMutableDictionary dictionary];objc_setAssociatedObject(self,&kUserDictionaryKey,dictionary,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+ return dictionary;
 }
 // iPadOS 27: QuartzCore names the tasks a command buffer works for (GPU time attribution), on every buffer; there is no such accounting here.
 - (void)setResponsibleTaskIDs:(const void *)ids count:(NSUInteger)count {(void)ids;(void)count;}
 - (instancetype)init {
- if((self=[super init])){_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
+ if((self=[super init])){_schedulingDelivered=false;_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
  if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
  return self;
 }
@@ -3750,8 +3770,8 @@ static char kUserDictionaryKey;
  }
  return made;
 }
-- (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_scheduledHandlers addObject:[block copy]];}}
-- (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_completedHandlers addObject:[block copy]];}}
+- (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block){std::lock_guard<std::mutex> lock(_callbackLock);[_scheduledHandlers addObject:[block copy]];}}
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(block){std::lock_guard<std::mutex> lock(_callbackLock);[_completedHandlers addObject:[block copy]];}}
 // A drawable (RenderBox's CAMetalLayer path) is presented once the GPU has written it: this runtime's scheduling comes before completion.
 - (void)presentDrawable:(id<MTLDrawable>)drawable {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable present];}];}
 - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAtTime:time];}];}
@@ -3781,7 +3801,8 @@ static char kUserDictionaryKey;
   if(r.index==self.commitIndex)r.scheduledUs=took;
  }
  NSArray *handlers;
- @synchronized(self){
+ {
+  std::lock_guard<std::mutex> lock(_callbackLock);
   _schedulingDelivered=YES;handlers=[_scheduledHandlers copy];[_scheduledHandlers removeAllObjects];
  }
  void (^run)(void)=^{
@@ -3831,11 +3852,14 @@ static char kUserDictionaryKey;
   nmb_command_buffer_release(handle);
  }
  NSArray *completedHandlers;
- @synchronized(self){
+ bool wakeScheduling=false;
+ {
+  std::lock_guard<std::mutex> lock(_callbackLock);
   // A frontend refusal or a failed submission never scheduled. Unblock its waiter without inventing a scheduled event.
-  if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];dispatch_group_leave(_schedulingHandlers);}
+  if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];wakeScheduling=true;}
   completedHandlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];
  }
+ if(wakeScheduling)dispatch_group_leave(_schedulingHandlers);
  if(!watched.empty()) {
   // A command buffer refused before its commit never hashed its sources.
   for(const WatchedSource &source:watched)
@@ -3928,7 +3952,7 @@ static char kUserDictionaryKey;
 - (void)fireEarly {
  if(!earlyEligible || encodedWork.passes==0 || !earlyOn())return;
  NSArray *handlers;
- @synchronized(self){handlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];}
+ {std::lock_guard<std::mutex> lock(_callbackLock);handlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];}
  if(!handlers.count)return;
  dispatch_queue_t queue=_queue.completionQueue?:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
  dispatch_async(queue,^{for(MTLCommandBufferHandler block in handlers)block((id<MTLCommandBuffer>)self);});
