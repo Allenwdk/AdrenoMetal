@@ -280,6 +280,7 @@ NmbTexture *nmb_heap_new_texture(const NmbHeap *, const struct NmbTextureDescrip
 bool nmb_device_heap_texture_size_and_align(const NmbDevice *, const struct NmbTextureDescriptor *, uint64_t[2]) { return true; }
 bool nmb_device_heap_buffer_size_and_align(const NmbDevice *, uint64_t, uint64_t, uint64_t[2]) { return true; }
 NmbTexture *nmb_texture_new_on_surface(NmbDevice *, NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, NmbSurfaceSeedFn, const void *) { return nullptr; }
+NmbTexture *nmb_texture_new_on_surface_with_use(NmbDevice *, NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, NmbSurfaceSeedFn, const void *, NmbSurfaceUseFn, NmbSurfaceUseFn) { return nullptr; }
 bool nmb_ycbcr_surface_counts(const NmbDevice *, uint64_t[14]) { return true; }
 NmbTexture *nmb_texture_new_linear(NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t, uint64_t, uint64_t) { return nullptr; }
 uint64_t nmb_texture_set_purgeable_state(const NmbTexture *, uint64_t) { return 0; }

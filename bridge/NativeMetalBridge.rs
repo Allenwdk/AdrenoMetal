@@ -44,6 +44,9 @@ pub mod heap;
 #[path = "NativeMetalTexture.rs"]
 pub mod texture;
 
+#[path = "NativeMetalSurfaceUse.rs"]
+pub mod surface_use;
+
 #[path = "NativeMetalYCbCr.rs"]
 pub mod ycbcr;
 

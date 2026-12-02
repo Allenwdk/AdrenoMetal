@@ -265,6 +265,7 @@ NmbTexture *nmb_heap_new_texture(const NmbHeap *, const struct NmbTextureDescrip
 bool nmb_device_heap_texture_size_and_align(const NmbDevice *, const struct NmbTextureDescriptor *, uint64_t out[2]) { return true; }
 bool nmb_device_heap_buffer_size_and_align(const NmbDevice *, uint64_t length, uint64_t options, uint64_t out[2]) { return true; }
 NmbTexture *nmb_texture_new_on_surface(NmbDevice *, NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t offset, uint64_t bytes_per_row, uint32_t pixel_format, uint64_t plane, uint64_t width, uint64_t height, uint64_t chroma_offset, uint64_t chroma_bytes_per_row, uint32_t ycbcr_matrix, NmbSurfaceSeedFn surface_seed, const void *surface_context) { return nullptr; }
+NmbTexture *nmb_texture_new_on_surface_with_use(NmbDevice *, NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t offset, uint64_t bytes_per_row, uint32_t pixel_format, uint64_t plane, uint64_t width, uint64_t height, uint64_t chroma_offset, uint64_t chroma_bytes_per_row, uint32_t ycbcr_matrix, NmbSurfaceSeedFn surface_seed, const void *surface_context, NmbSurfaceUseFn, NmbSurfaceUseFn) { return nullptr; }
 bool nmb_ycbcr_surface_counts(const NmbDevice *, uint64_t out[14]) { return true; }
 NmbTexture *nmb_texture_new_linear(NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t offset, uint64_t bytes_per_row, uint64_t bytes_per_image) { return nullptr; }
 uint64_t nmb_texture_set_purgeable_state(const NmbTexture *, uint64_t state) { return 0; }

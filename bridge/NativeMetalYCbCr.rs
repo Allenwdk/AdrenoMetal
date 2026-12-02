@@ -352,6 +352,7 @@ pub struct YCbCrSource {
     buffer: Buffer,
     layout: YCbCrSurfaceLayout,
     seed: Option<SurfaceSeed>,
+    surface_use: Option<crate::surface_use::SurfaceUse>,
 }
 
 impl YCbCrSource {
@@ -360,12 +361,14 @@ impl YCbCrSource {
         buffer: Buffer,
         layout: YCbCrSurfaceLayout,
         seed: Option<SurfaceSeed>,
+        surface_use: Option<crate::surface_use::SurfaceUse>,
     ) -> Arc<Self> {
         Arc::new(Self {
             converter,
             buffer,
             layout,
             seed,
+            surface_use,
         })
     }
 
@@ -376,6 +379,9 @@ impl YCbCrSource {
         target_ownership: &Arc<crate::ownership::Ownership>,
         params: YCbCrParams,
     ) -> Result<(), String> {
+        // Cached textures may outlive a frame. Protect source reuse only while this
+        // conversion can read it, including failures before a GPU submission.
+        let source_use = self.surface_use.map(|callbacks| callbacks.acquire(self.buffer.clone()));
         let command_buffer = state
             .queue
             .command_buffer()
@@ -409,7 +415,7 @@ impl YCbCrSource {
             state.pipeline.ownership.clone(),
         ];
         command_buffer
-            .add_completed_handler(move |_| drop(owners))
+            .add_completed_handler(move |_| { drop(owners); drop(source_use); })
             .map_err(|e| format!("ycbcr completion handler: {e:?}"))?;
         self.converter.drain_in_flight();
         command_buffer
