@@ -6985,7 +6985,7 @@ extern "C" bool native_bridge_metal_system_cache(const char *reader,const uint32
  if(gDeviceObject)return false;
  nmb_cache_readable_by_all(writer);
  gSystemCacheState=writer?2:0;gSystemCacheText=writer?"filled here":"";
- if(writer || !reader){(void)nmb_system_cache_open(nullptr,nullptr,0);return writer;}
+ if(!reader){(void)nmb_system_cache_open(nullptr,nullptr,0);return writer;}
  if(nmb_system_cache_open(reader,owners,count)){gSystemCacheState=1;gSystemCacheText=reader;return true;}
  gSystemCacheState=3;gSystemCacheText=nmb_last_error();
  return false;

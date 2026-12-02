@@ -307,13 +307,16 @@ static id clientDevice(unsigned port) {
 #else
     if (isShaderCacheWorker()) {
         const auto root = shaderCacheWorkerDirectory();
+        native_bridge_metal_system_cache(nullptr, nullptr, 0, !bootArgSet("gpu-prime-system=0"));
         return root.empty() ? nil : native_bridge_metal_open(turnip, root.c_str(), registryID, nullptr);
     }
 #endif
     char candidates[3][512] = {};
     if (!confstr(_CS_DARWIN_USER_CACHE_DIR, candidates[0], sizeof candidates[0] - 16)) candidates[0][0] = 0;
     if (!confstr(_CS_DARWIN_USER_TEMP_DIR, candidates[1], sizeof candidates[1] - 16)) candidates[1][0] = 0;
-    strlcpy(candidates[2], sharedShaderCacheDirectory().c_str(), sizeof candidates[2]);
+    // Applications write their own cache and consume the shared layer read-only.
+    if (TARGET_OS_OSX || bootArgSet("gpu-prime-system=0"))
+        strlcpy(candidates[2], sharedShaderCacheDirectory().c_str(), sizeof candidates[2]);
     id device = nil;
     const char *lastError = "";
     unsigned usable = 0;
@@ -585,10 +588,13 @@ static id deviceForPort(unsigned port) {
         // log-gpu=1: the GPU stack's log lines (NSLog, the pipeline journal); off without it.
         if (bootArgSet("log-gpu=1")) setenv("SHENG_LOG_GPU", "1", 1);
         else unsetenv("SHENG_LOG_GPU");
-#if TARGET_OS_OSX
+        // iPadOS uses Core Image's kernels by default; =1 restores MPS.
+        if (!TARGET_OS_OSX && !bootArgSet("ci-mps=1")) setenv("CI_ENABLE_MPS", "0", 0);
+        if (bootArgSet("ci-mps=1")) setenv("CI_ENABLE_MPS", "1", 0);
         // ci-mps=0 selects Core Image's own blur kernels. Core Image reads this at its first blur;
         // an explicit environment value takes precedence.
         if (bootArgSet("ci-mps=0")) setenv("CI_ENABLE_MPS", "0", 0);
+#if TARGET_OS_OSX
         if (!strcmp(getprogname(), "iconservicesagent")) {
             char args[1100] = {};
             size_t size = sizeof args - 1;
@@ -656,7 +662,11 @@ static id deviceForPort(unsigned port) {
             return device;
         }
 #else
-        if (!nativeIsRenderServer()) return device = clientDevice(port);
+        if (!nativeIsRenderServer()) {
+            if (!isShaderCacheWorker() && !bootArgSet("gpu-prime-system=0"))
+                native_bridge_metal_system_cache(systemcache::kReaderPath, systemcache::kOwners, 2, false);
+            return device = clientDevice(port);
+        }
 #endif
         // The discovery releases the accelerator port when it is done; the monitor and the scanout client keep using it.
         if (void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL)) {
@@ -784,11 +794,9 @@ static id deviceForPort(unsigned port) {
             strlcat(candidates[4], "/", sizeof candidates[4]);
         }
         strlcpy(candidates[5], sharedShaderCacheDirectory().c_str(), sizeof candidates[5]);
-#if TARGET_OS_OSX
         // First the system shader cache's directory, where the kernel made it for this process (marker 0x6816): what the render
         // server compiles and primes there, every process reads (SharedShaderCache.h). Not with gpu-prime-system=0.
         if (!bootArgSet("gpu-prime-system=0")) strlcpy(candidates[6], systemcache::writerDirectory().c_str(), sizeof candidates[6]);
-#endif
         static const unsigned order[] = {6, 5, 4, 0, 1, 2, 3};
         for (unsigned i : order) {
             if (device) break;
@@ -815,11 +823,11 @@ static id deviceForPort(unsigned port) {
             const uint32_t owner = getuid();
             const std::string layer = bootArgSet("gpu-prime-system=0") ? std::string() :
                                       shaderCacheWorkerDirectory();
-            if (!layer.empty() && native_bridge_metal_system_cache(layer.c_str(), &owner, 1, false))
+            if (!layer.empty() && native_bridge_metal_system_cache(layer.c_str(), &owner, 1, i == 6))
                 gPrimerLayer = layer;
             else {
                 gPrimerLayer.clear();
-                native_bridge_metal_system_cache(nullptr, nullptr, 0, false);
+                native_bridge_metal_system_cache(nullptr, nullptr, 0, i == 6);
             }
 #endif
             @try {
@@ -1113,88 +1121,104 @@ extern "C" __attribute__((visibility("default"))) NBPrimeResult native_adreno_ru
 }
 @end
 
-#if TARGET_OS_OSX
 #include <objc/runtime.h>
 #include <mach/mach_time.h>
 #include <atomic>
-// WindowServer's frame pacing, as macOS-DroidVM's plugin (24af265, kc253-kc292), each behind its boot argument.
-//
-// ca-triple-buffer=1 sets QuartzCore's debug option CA_FORCE_TRIPLE_BUFFERED_LATENCY (read by IOMFBDisplay::can_update_):
-// CoreAnimation renders a frame ahead instead of starting each frame only after the last one's buffer came back, which it otherwise
-// does whenever a frame took longer than a refresh (DroidVM: a heavy window drag from 56-60 to 61-67 frames a second).
+#include "FramePacing.h"
+
+// Runtime metadata is checked before installing either hook. In 24A446 the
+// begin method is void(pointer, bool), unlike the original macOS wrapper.
+@interface NBDisplayPacingState : NSObject {
+@public
+    std::atomic<uint64_t> began;
+    std::atomic<uint64_t> asked;
+}
+@end
+@implementation NBDisplayPacingState
+@end
+static const char kDisplayPacingState = 0;
+static NBDisplayPacingState *displayPacingState(id display) {
+    auto *state = (NBDisplayPacingState *)objc_getAssociatedObject(display, &kDisplayPacingState);
+    if (!state) @synchronized(display) {
+        state = (NBDisplayPacingState *)objc_getAssociatedObject(display, &kDisplayPacingState);
+        if (!state) {
+            state = [NBDisplayPacingState new];
+            state->began.store(0); state->asked.store(0);
+            objc_setAssociatedObject(display, &kDisplayPacingState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    return state;
+}
+static double hostSeconds(uint64_t t) {
+    static const mach_timebase_info_data_t base = [] {
+        mach_timebase_info_data_t value = {}; mach_timebase_info(&value); return value;
+    }();
+    return (double)t * base.numer / base.denom / 1e9;
+}
+static bool pacingEnabled(const char *on, const char *off) {
+    return TARGET_OS_OSX ? publish::bootArgSet(on) : !publish::bootArgSet(off);
+}
 __attribute__((constructor)) static void tripleBufferFromBootArgs() {
-    if (strcmp(getprogname(), "WindowServer") || !publish::bootArgSet("ca-triple-buffer=1")) return;
+    if (!nativeIsRenderServer() || !pacingEnabled("ca-triple-buffer=1", "ca-triple-buffer=0")) return;
     auto setOption = reinterpret_cast<void (*)(unsigned, bool)>(dlsym(RTLD_DEFAULT, "CASetDebugOption"));
     auto optionName = reinterpret_cast<const char *(*)(unsigned)>(dlsym(RTLD_DEFAULT, "CAGetDebugOptionEnvVariableName"));
-    // The option's index differs between QuartzCore builds, so it is found by its name.
     unsigned index = ~0u;
     for (unsigned i = 0; optionName && i < 1024; ++i) {
         const char *name = optionName(i);
         if (!name) break;
-        if (!strcmp(name, "CA_FORCE_TRIPLE_BUFFERED_LATENCY")) { index = i; break; }
+        if (!strcmp(name, "CA_FORCE_TRIPLE_BUFFERED_LATENCY")) {index = i; break;}
     }
     const bool set = setOption && index != ~0u;
+    setenv("CA_FORCE_TRIPLE_BUFFERED_LATENCY", "1", 1);
     if (set) setOption(index, true);
-    os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal: CA_FORCE_TRIPLE_BUFFERED_LATENCY %{public}s (option %u)", set ? "set" : "not found", index);
+    os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal: triple buffer %{public}s (option %u)", set ? "set" : "environment", index);
 }
-
-// ca-free-wakeup=1: SkyLight starts each WindowServer update at -[CAWindowServerDisplay nextWakeupTime], which QuartzCore puts on the
-// refresh grid (the last VBL plus a frame), so an update that took 13 ms is followed by one at 16.7 ms. This answers the earlier of that
-// and a refresh after the last update's start (-beginExternalUpdate:usingSoftwareRenderer:): the display shows a swap when it comes,
-// not at a VBL. SkyLight adds its updater delay (0.5 ms) and updates at once only when the last update is more than 1.25 frames before
-// the answer, so before the due time the answer is the due time less that delay, after it the least time 1.25 frames past the last
-// start. Without an update in the last second the grid's answer stands. The refresh is vsync='s (120 by default).
-// DroidVM: a heavy window drag from 60 to 96 frames a second.
-static std::atomic<uint64_t> gUpdateBegan{0}, gLastAsk{0};
-static double hostSeconds(uint64_t t) {
-    static mach_timebase_info_data_t base;
-    if (!base.denom) mach_timebase_info(&base);
-    return (double)t * base.numer / base.denom / 1e9;
+static bool methodType(Method method, unsigned argument, const char *expected) {
+    char type[128] = {};
+    if (argument == ~0u) method_getReturnType(method, type, sizeof type);
+    else method_getArgumentType(method, argument, type, sizeof type);
+    return !strcmp(type, expected);
 }
-static uint64_t hostTicks(double seconds) {
-    static mach_timebase_info_data_t base;
-    if (!base.denom) mach_timebase_info(&base);
-    return (uint64_t)(seconds * 1e9 * base.denom / base.numer);
+static void markUpdateBegin(id display) {
+    auto *state = displayPacingState(display);
+    const uint64_t now = mach_absolute_time(), asked = state->asked.load(std::memory_order_relaxed);
+    const bool recent = asked && now >= asked && hostSeconds(now - asked) < 0.003;
+    state->began.store(recent ? asked : now, std::memory_order_relaxed);
 }
 __attribute__((constructor)) static void freeWakeupFromBootArgs() {
-    if (strcmp(getprogname(), "WindowServer") || !publish::bootArgSet("ca-free-wakeup=1")) return;
-    char args[1100] = {};
-    size_t size = sizeof args - 1;
+    if (!nativeIsRenderServer() || !pacingEnabled("ca-free-wakeup=1", "ca-free-wakeup=0")) return;
+    char value[32] = {};
     unsigned hz = 120;
-    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
-        if (const char *at = publish::bootArgToken(args, "vsync=")) {
-            const int value = atoi(at + 6);
-            if (value >= 30 && value <= 240) hz = (unsigned)value;
-        }
+    if (publish::bootArgValue("vsync=", value, sizeof value) || publish::bootArgValue("sheng-vsync=", value, sizeof value)) {
+        const int parsed = atoi(value);
+        if (parsed >= 30 && parsed <= 240) hz = (unsigned)parsed;
+    }
     const double refresh = 1.0 / hz;
     Class display = objc_getClass("CAWindowServerDisplay");
-    static SEL wakeSel = sel_registerName("nextWakeupTime"), beginSel = sel_registerName("beginExternalUpdate:usingSoftwareRenderer:");
+    const SEL wakeSel = sel_registerName("nextWakeupTime");
+    const SEL beginSel = sel_registerName("beginExternalUpdate:usingSoftwareRenderer:");
     Method wake = display ? class_getInstanceMethod(display, wakeSel) : nullptr;
     Method begin = display ? class_getInstanceMethod(display, beginSel) : nullptr;
-    if (!wake || !begin || method_getTypeEncoding(wake)[0] != 'd' || method_getNumberOfArguments(begin) != 4) {
-        os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal: free wakeup: CAWindowServerDisplay lacks %{public}s",
-               !wake ? "nextWakeupTime" : "beginExternalUpdate:usingSoftwareRenderer:");
-        return;
-    }
-    static auto wakeGrid = reinterpret_cast<double (*)(id, SEL)>(method_getImplementation(wake));
-    static auto beginOriginal = reinterpret_cast<uint64_t (*)(id, SEL, void *, uint64_t)>(method_getImplementation(begin));
-    method_setImplementation(begin, imp_implementationWithBlock(^uint64_t(id self, void *update, uint64_t software) {
-        // The update's start is SkyLight's last ask before it, where its update callback began.
-        const uint64_t now = mach_absolute_time(), asked = gLastAsk.load(std::memory_order_relaxed);
-        gUpdateBegan.store(asked && now - asked < hostTicks(0.003) ? asked : now, std::memory_order_relaxed);
-        return beginOriginal(self, beginSel, update, software);
-    }));
+    if (!wake || !begin || method_getNumberOfArguments(wake) != 2 || !methodType(wake, ~0u, "d") ||
+        method_getNumberOfArguments(begin) != 4 || !methodType(begin, 2, "^v")) return;
+    const auto wakeGrid = reinterpret_cast<double (*)(id, SEL)>(method_getImplementation(wake));
+    if (methodType(begin, ~0u, "v") && methodType(begin, 3, "B")) {
+        const auto original = reinterpret_cast<void (*)(id, SEL, void *, bool)>(method_getImplementation(begin));
+        method_setImplementation(begin, imp_implementationWithBlock(^(id self, void *update, bool software) {
+            markUpdateBegin(self); original(self, beginSel, update, software);
+        }));
+    } else if (TARGET_OS_OSX && methodType(begin, ~0u, "Q") && methodType(begin, 3, "Q")) {
+        const auto original = reinterpret_cast<uint64_t (*)(id, SEL, void *, uint64_t)>(method_getImplementation(begin));
+        method_setImplementation(begin, imp_implementationWithBlock(^uint64_t(id self, void *update, uint64_t software) {
+            markUpdateBegin(self); return original(self, beginSel, update, software);
+        }));
+    } else return;
     method_setImplementation(wake, imp_implementationWithBlock(^double(id self) {
         const double grid = wakeGrid(self, wakeSel);
-        gLastAsk.store(mach_absolute_time(), std::memory_order_relaxed);
-        const uint64_t began = gUpdateBegan.load(std::memory_order_relaxed);
-        if (grid <= 0 || !began) return grid;
-        const double now = hostSeconds(mach_absolute_time()), start = hostSeconds(began);
-        if (now - start > 1.0) return grid;
-        const double due = start + refresh - 0.0005, ahead = start + 1.25 * refresh + 0.001;
-        if (now < due) return due < grid ? due : grid;
-        return now > ahead ? now : ahead;
+        auto *state = displayPacingState(self);
+        const uint64_t now = mach_absolute_time();
+        state->asked.store(now, std::memory_order_relaxed);
+        return framepacing::nextWakeup(grid, hostSeconds(now), hostSeconds(state->began.load(std::memory_order_relaxed)), refresh);
     }));
     os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal: free wakeup on (%.2f ms)", refresh * 1e3);
 }
-#endif

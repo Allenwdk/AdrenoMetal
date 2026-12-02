@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <string>
+#include <TargetConditionals.h>
 #include <pwd.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -54,9 +55,17 @@ inline std::string sharedShaderCacheDirectory() {
 // runtime's system layer, bridge patch 0036). An entry is then checked as one of the process's own cache is (name, build, key,
 // profile, checksum). gpu-prime-system=0 turns all of it off.
 namespace systemcache {
+#if TARGET_OS_OSX
 static const char kWriterPath[] = "/private/var/tmp/NativeAdrenoMetal.cache";
 static const char kReaderPath[] = "/Library/GPUBundles/NativeAdrenoMetal.cache";
 static const uint32_t kOwners[] = {0, 88};   // the superuser and _windowserver
+#else
+// BackBoard and its launchd worker use the mobile user's existing cache sandbox.
+// The kernel exposes it read-only beside the iPadOS Metal plugin.
+static const char kWriterPath[] = "/private/var/mobile/Library/Caches/org.unixnu.metal";
+static const char kReaderPath[] = "/System/Library/Extensions/NativeAdrenoMetal.cache";
+static const uint32_t kOwners[] = {0, 501};
+#endif
 // The directory this process fills, when the kernel made it for this process's user (or this process is the superuser): never
 // made here, since /private/var/tmp takes anyone's directories.
 inline std::string writerDirectory() {

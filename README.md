@@ -168,3 +168,28 @@ textures independently, directly renders the pair, samples before/after a depth
 write, swaps stencil partners and verifies exact D32/S8 bytes and colors. The
 syslog result reports mismatches, actual private begin calls and shadow areas.
 This probe is opt-in and absent from clean production packages.
+
+## iPadOS composition and system cache
+
+On iPadOS the render server enables triple-buffered Core Animation latency and
+refresh-relative wakeups by default. `ca-triple-buffer=0` and `ca-free-wakeup=0`
+restore the original scheduling. Each display holds its own monotonic timestamps.
+The hook validates Objective-C return and argument types; 24A446 uses
+`void beginExternalUpdate(void *, bool)`. Idle displays retain QuartzCore's answer.
+macOS retains its explicit `=1` selection.
+
+`ci-mps=1` restores MPS; iPadOS defaults to Core Image's own kernels, with an
+explicit `CI_ENABLE_MPS` environment value taking precedence.
+
+The iPadOS kernel exposes the mobile user's existing
+`/private/var/mobile/Library/Caches/org.unixnu.metal` read-only at
+`/System/Library/Extensions/NativeAdrenoMetal.cache`. BackBoard publishes readable
+entries while retaining its worker-cache reader and live merge thread. The worker
+also publishes readable entries. Applications write their private caches and
+read the system layer; `gpu-prime-system=0` selects the original cache paths.
+Cache keys, runtime identity, checksum, owner/mode and no-follow checks remain
+active. Existing private entries become public as they are republished.
+
+Run `bridge/frame_pacing_host.cpp` and `tools/test-system-cache-config.py` for
+scheduling boundaries and combined cache writer/reader configuration. Uke source,
+build and image verification are separate from on-device performance qualification.
