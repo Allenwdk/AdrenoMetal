@@ -31,7 +31,20 @@ Indirect buffer and texture declarations, heap declarations, encoder barriers, c
 
 AdrenoMetal owns descriptor-index grants, heap and buffer placement leases, bounded completion waits, pooled private storage for memoryless descriptors, and compute-based two-plane YCbCr IOSurface conversion with seed-tracked refresh. Commands retain consumer ownership tokens through GPU retirement. Texture views retain backing leases separately from descriptor indices.
 
+On iPadOS, NV12/P010 video imports use a weak mapping cache in both clients and the render server. A cached mapping retains its IOSurface without marking it in use. Compositing commands and asynchronous YCbCr conversions hold separate use counts until GPU completion; conversion failure paths balance their counts before releasing the source mapping. This lets a frame pool recycle completed surfaces while Core Animation retains cached textures.
+
+`python3 tools/test-video-surface-cache.py` executes the actual import and cache-hit code on Linux and rejects the previous client strong-cache and render-server use-count behavior. `rustc --edition 2024 --test bridge/NativeMetalSurfaceUse.rs` tests conversion ownership across completion, early failure, rejected callbacks and concurrent retirements.
+
 Binary archives and the read-only system cache populate the runtime cache directory, isolated by runtime build identity. Imports preserve the generation lock, byte accounting and version record. A system-cache writer publishes readable files; ordinary applications create no publication worker. Pipeline creation and cache decoding remain runtime operations.
+
+## Uncommitted command buffers
+
+The bridge removes a runtime queue reservation when the frontend releases an
+enqueued command buffer without committing it. Otherwise the FIFO's reference
+keeps that command and its bounded queue slot alive, blocking later submissions.
+Committed buffers keep their ordering and callbacks. Runtime patch 0090 tests
+128 reservation/release cycles and a committed follower behind a discarded head.
+The Uke Genshin fix candidate is awaiting hardware qualification.
 
 ## Validation
 

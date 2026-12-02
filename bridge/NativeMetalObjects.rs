@@ -1336,6 +1336,24 @@ pub unsafe extern "C" fn nmb_texture_new_on_surface(device: *mut NmbDevice, buff
                                                     offset: u64, bytes_per_row: u64, pixel_format: u32, plane: u64, width: u64, height: u64,
                                                     chroma_offset: u64, chroma_bytes_per_row: u64, ycbcr_matrix: u32,
                                                     surface_seed: Option<crate::ycbcr::SurfaceSeedFn>, surface_context: *const c_void) -> *mut NmbTexture {
+    // SAFETY: the original API's caller contract, with no use-count callbacks.
+    unsafe { nmb_texture_new_on_surface_with_use(device, buffer, descriptor, offset, bytes_per_row,
+        pixel_format, plane, width, height, chroma_offset, chroma_bytes_per_row, ycbcr_matrix,
+        surface_seed, surface_context, None, None) }
+}
+
+/// The source-use callbacks must be paired, thread-safe, and valid while `buffer` lives.
+/// The conversion owns a buffer clone until its completion callback releases the use count.
+/// # Safety
+/// The layout, buffer and context follow `nmb_texture_new_on_surface`'s contract.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn nmb_texture_new_on_surface_with_use(device: *mut NmbDevice, buffer: *mut NmbBuffer, descriptor: *const NmbTextureDescriptor,
+                                                    offset: u64, bytes_per_row: u64, pixel_format: u32, plane: u64, width: u64, height: u64,
+                                                    chroma_offset: u64, chroma_bytes_per_row: u64, ycbcr_matrix: u32,
+                                                    surface_seed: Option<crate::ycbcr::SurfaceSeedFn>, surface_context: *const c_void,
+                                                    begin_use: Option<crate::surface_use::SurfaceUseFn>,
+                                                    end_use: Option<crate::surface_use::SurfaceUseFn>) -> *mut NmbTexture {
     guard(std::ptr::null_mut(), || {
         let descriptor = texture_descriptor(descriptor)?;
         let (tie, buffer) = (get(buffer)?.0.tie(), get(buffer)?.0.live()?);
@@ -1354,7 +1372,9 @@ pub unsafe extern "C" fn nmb_texture_new_on_surface(device: *mut NmbDevice, buff
             };
             // SAFETY: caller guarantees `surface_context` outlives `buffer`.
             let seed = surface_seed.and_then(|f| unsafe { crate::ycbcr::SurfaceSeed::new(f, surface_context) });
-            let source = crate::ycbcr::YCbCrSource::new(converter, (*buffer).clone(), layout, seed);
+            // SAFETY: caller guarantees paired callbacks and context outlive buffer.
+            let use_source = unsafe { crate::surface_use::SurfaceUse::new(begin_use, end_use, surface_context) }?;
+            let source = crate::ycbcr::YCbCrSource::new(converter, (*buffer).clone(), layout, seed, use_source);
             let texture = source.convert(&descriptor)?;
             return Ok(boxed(NmbTexture(Resource::tied(texture, tie))));
         }
@@ -2724,6 +2744,11 @@ pub struct NmbQueue(CommandQueue);
 pub struct NmbCommandBuffer(CommandBuffer, Device, u64, Arc<Mutex<Vec<Owner>>>, CommandQueue, Mutex<Option<Arc<crate::completion::Completion>>>);
 static COMMAND_BUFFER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+fn queue_trace() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| matches!(std::env::var("NATIVE_METAL_QUEUE_TRACE").as_deref(), Ok("1")))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_queue_new(device: *mut NmbDevice) -> *mut NmbQueue {
     guard(std::ptr::null_mut(), || Ok(boxed(NmbQueue(get(device)?.0.new_command_queue(64).map_err(e("queue"))?))))
@@ -2737,19 +2762,38 @@ pub extern "C" fn nmb_queue_release(queue: *mut NmbQueue) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_new(queue: *mut NmbQueue) -> *mut NmbCommandBuffer {
     guard(std::ptr::null_mut(), || {
+        let id = COMMAND_BUFFER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if queue_trace() { eprintln!("native-metal queue: create id={id} queue={queue:p}"); }
         let queue = &get(queue)?.0;
         let command = queue.command_buffer().map_err(e("command buffer"))?;
+        if queue_trace() { eprintln!("native-metal queue: made id={id}"); }
         let owners = Arc::new(Mutex::new(Vec::<Owner>::new()));
         let held = owners.clone();
-        command.add_completed_handler(move |_| held.lock().unwrap_or_else(|e| e.into_inner()).clear()).map_err(e("resource retirement"))?;
+        command.add_completed_handler(move |_| {
+            if queue_trace() { eprintln!("native-metal queue: completed id={id}"); }
+            held.lock().unwrap_or_else(|e| e.into_inner()).clear()
+        }).map_err(e("resource retirement"))?;
         Ok(boxed(NmbCommandBuffer(command, queue.device().clone(),
-            COMMAND_BUFFER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), owners, queue.clone(), Mutex::new(None))))
+            id, owners, queue.clone(), Mutex::new(None))))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_release(command_buffer: *mut NmbCommandBuffer) {
-    release(command_buffer)
+    guard((), || {
+        if !command_buffer.is_null() {
+            if queue_trace() {
+                let cb = get(command_buffer)?;
+                eprintln!("native-metal queue: release id={} status={:?}", cb.2, cb.0.status());
+            }
+            // The runtime FIFO retains an explicit enqueue even before commit. Once the
+            // frontend object is gone, remove that reservation so it cannot strand the
+            // queue's later work or consume its bounded command-buffer slots forever.
+            get(command_buffer)?.0.discard_uncommitted();
+            release(command_buffer);
+        }
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -2822,6 +2866,7 @@ pub extern "C" fn nmb_command_buffer_native_presentation(command_buffer: *const 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_enqueue(command_buffer: *mut NmbCommandBuffer) -> bool {
     guard(false, || {
+        if queue_trace() { eprintln!("native-metal queue: enqueue id={}", get(command_buffer)?.2); }
         get(command_buffer)?.0.enqueue().map_err(e("enqueue"))?;
         Ok(true)
     })
@@ -2833,6 +2878,7 @@ pub extern "C" fn nmb_command_buffer_commit(command_buffer: *mut NmbCommandBuffe
     let result = guard(false, || {
         // These marks describe the bridge call, not the runtime's Vulkan submission.
         let buffer = get(command_buffer)?;
+        if queue_trace() { eprintln!("native-metal queue: commit id={}", buffer.2); }
         crate::trace::mark(buffer.2, 1, 0);
         crate::trace::mark(buffer.2, 3, 0);
         let mut completion = buffer.5.lock().unwrap_or_else(|e| e.into_inner());

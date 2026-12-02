@@ -214,6 +214,14 @@ NmbTexture *nmb_texture_new_on_surface(NmbDevice *, NmbBuffer *, const struct Nm
                                        uint64_t bytes_per_row, uint32_t pixel_format, uint64_t plane, uint64_t width, uint64_t height,
                                        uint64_t chroma_offset, uint64_t chroma_bytes_per_row, uint32_t ycbcr_matrix,
                                        NmbSurfaceSeedFn surface_seed, const void *surface_context);
+/* Same layout/seed contract; optional paired callbacks mark only an in-flight conversion's source in use.
+   surface_context stays valid through buffer ownership; callbacks may run on any completion thread. */
+typedef void (*NmbSurfaceUseFn)(const void *context);
+NmbTexture *nmb_texture_new_on_surface_with_use(NmbDevice *, NmbBuffer *, const struct NmbTextureDescriptor *, uint64_t offset,
+                                       uint64_t bytes_per_row, uint32_t pixel_format, uint64_t plane, uint64_t width, uint64_t height,
+                                       uint64_t chroma_offset, uint64_t chroma_bytes_per_row, uint32_t ycbcr_matrix,
+                                       NmbSurfaceSeedFn surface_seed, const void *surface_context,
+                                       NmbSurfaceUseFn begin_use, NmbSurfaceUseFn end_use);
 /* Two-plane YCbCr surface textures: made over their planes alone, made with their converted image, images made later at a slot
    binding, textures over their planes another call made whole, converted images alive and their bytes; then textures whose planes
    are read in place and those that keep their image alone by reason (device, layout, swizzle, offset, elements, reach, view). */
