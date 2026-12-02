@@ -46,6 +46,28 @@ Committed buffers keep their ordering and callbacks. Runtime patch 0090 tests
 128 reservation/release cycles and a committed follower behind a discarded head.
 The Uke Genshin fix candidate is awaiting hardware qualification.
 
+## Separate depth and stencil attachments
+
+The bridge maps separate 32-bit depth and 8-bit stencil attachments to a shared
+D32S8 scratch image per queue. GPU buffer/plane copies load the source planes and
+store the rounded render area back to the original textures. Pipeline formats
+and sampled attachment aliases use the packed image. Scratch ownership lasts
+through completion, and a two-entry cache bounds idle allocations.
+A depth/stencil attachment sampled during its pass uses a GPU shadow of the
+latest rendered contents. Shadow copies split depth and stencil aspects into
+separate Vulkan regions and refresh after a barrier. Single-sample, non-layered
+passes without resolves are supported. Other shapes
+return an explicit error. The ignored Vulkan test in `NativeMetalDepthStencil.rs`
+checks plane values, Load/Clear/Store, untouched pixels outside the render band,
+actual drawing and a stencil aspect view; run it with a CPU ICD or GPU.
+
+Runtime patch 0091 restricts unknown usage on block-compressed textures to
+sampling and format views. Unity also explicitly requests ShaderRead | RenderTarget
+for ordinary ASTC assets; the bridge preserves that Metal metadata and allocates
+the compressed sampling image without an unusable attachment flag. Actual render
+attachment use remains refused. GPU tests cover block-byte round trips and refusal
+of real attachment use.
+
 ## Validation
 
 Command-buffer callback state uses a private mutex. Consumers can hold the
