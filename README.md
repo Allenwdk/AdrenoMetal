@@ -33,6 +33,15 @@ The callback runs once per device worker, before ready notification and first wo
 Compiler and cache helper threads retain their own scheduling policy. The Darwin
 fence watcher inherits the requesting completion thread's QoS and relative priority.
 
+After the encoder adopts CoreAnimation's scheduling policy, it transfers that
+policy to the four runtime workers as well. A QoS request alone leaves these
+workers below the encoder's fixed-priority or time-constraint scheduling class.
+The process owns a bounded set of Mach thread rights, retries a failed policy
+application, and replaces dead rights after a failed device open. Thread policy
+changes occur once after the reference becomes available; the Rust bridge and
+cache identity remain unchanged. `bridge/render_worker_scheduling_host.cpp`
+covers late registration, retry, dead workers, duplicate rights and the bound.
+
 ## Bridge architecture
 
 The Uke consumer patches accept metallib containers whose metadata begins
