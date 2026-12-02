@@ -178,13 +178,6 @@ pub struct NmbDevice(Device, std::sync::Arc<crate::archive::Registry>, std::sync
 /// `loader` and `cache` are C strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_char) -> *mut NmbDevice {
-    // SAFETY: unchanged loader/cache contract, with default worker scheduling.
-    unsafe { nmb_device_open_with_worker_start(loader, cache, None) }
-}
-
-/// As `nmb_device_open`; `worker_start` is a process-lifetime, thread-safe callback.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nmb_device_open_with_worker_start(loader: *const c_char, cache: *const c_char, worker_start: Option<extern "C" fn()>) -> *mut NmbDevice {
     guard(std::ptr::null_mut(), || {
         if loader.is_null() || cache.is_null() {
             return Err("loader and cache are required".into());
@@ -192,7 +185,7 @@ pub unsafe extern "C" fn nmb_device_open_with_worker_start(loader: *const c_char
         // SAFETY: the caller's contract.
         let (loader, cache) = unsafe { (CStr::from_ptr(loader), CStr::from_ptr(cache)) };
         open_runtime_diagnostics(cache.to_string_lossy().as_ref());
-        let (device, registry) = match crate::open_with_worker_start(loader, cache, worker_start) {
+        let (device, registry) = match crate::open(loader, cache) {
             Ok(opened) => opened,
             Err(error) => {
                 if std::env::var("SHENG_DIAG").as_deref() == Ok("1") {
@@ -202,6 +195,11 @@ pub unsafe extern "C" fn nmb_device_open_with_worker_start(loader: *const c_char
                 return Err(error);
             }
         };
+        if std::env::var("NATIVE_METAL_DS_NATIVE_PROBE").as_deref()==Ok("1") {
+            let result=crate::split_ds::probe(&device);
+            let line=match &result {Ok(stats)=>format!("NativeAdrenoMetal native-split-probe: depth_bad={} stencil_bad={} color_bad={} private_begins={} shadow_areas={}",stats[0],stats[1],stats[2],stats[3],stats[4]),Err(error)=>format!("NativeAdrenoMetal native-split-probe failed: {error}")};
+            if let Ok(line)=std::ffi::CString::new(line){unsafe {libc::syslog(libc::LOG_NOTICE,c"%s".as_ptr(),line.as_ptr());}}
+        }
         write_runtime_policy(&device);
         let purge = Purge::new(&device);
         let ycbcr = Arc::new(crate::ycbcr::YCbCrConverter::new());
@@ -819,10 +817,9 @@ pub unsafe extern "C" fn nmb_device_answer(device: *const NmbDevice, selector: *
 pub extern "C" fn nmb_device_linear_bytes_per_row(device: *const NmbDevice, format: u64, width: u64) -> u64 {
     guard(0, || {
         let d = &get(device)?.0;
-        let alignment = crate::capabilities::linear_texture_alignment(
-            d,
-            raw::<PixelFormat>(format, "pixel format")?,
-        )?;
+        let alignment = d
+            .minimum_linear_texture_alignment(raw::<PixelFormat>(format, "pixel format")?)
+            .map_err(e("linear texture"))?;
         let info = d.pixel_format_info(format);
         // Flags bit 0x400: a format of blocks, which the alignment query has refused already.
         if info.flags & 0x400 != 0 || info.words[0] == 0 {
@@ -1301,7 +1298,7 @@ pub extern "C" fn nmb_texture_new(device: *mut NmbDevice, descriptor: *const Nmb
     guard(std::ptr::null_mut(), || {
         let descriptor = texture_descriptor(descriptor)?;
         let device = get(device)?;
-        let texture = Texture::allocate(&device.0, &descriptor)?;
+        let texture = Texture::allocate_logical(&device.0, &descriptor)?;
         // A drawable's texture is the display's: never discarded.
         Ok(boxed(NmbTexture(match descriptor.is_drawable {
             true => Resource::fixed(texture),
@@ -1474,7 +1471,8 @@ pub extern "C" fn nmb_texture_set_surface_seed(texture: *const NmbTexture, seed:
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_texture_describe(texture: *const NmbTexture, out: *mut NmbTextureDescriptor) {
     guard((), || {
-        let t = get(texture)?.0.slot()?;
+        let handle=get(texture)?;
+        let t = match handle.0.peek() {Some(t)=>t,None=>handle.0.live()?};
         let out = get_mut(out)?;
         *out = NmbTextureDescriptor {
             kind: t.texture_type().as_raw() as u64,
@@ -2742,7 +2740,7 @@ pub extern "C" fn nmb_depth_stencil_release(state: *mut NmbDepthStencil) {
 // ---- queues and command buffers ----
 
 pub struct NmbQueue(CommandQueue, Arc<crate::depth_stencil::Pool>);
-pub struct NmbCommandBuffer(CommandBuffer, Device, u64, Arc<Mutex<Vec<Owner>>>, CommandQueue, Mutex<Option<Arc<crate::completion::Completion>>>, Arc<crate::depth_stencil::Pool>);
+pub struct NmbCommandBuffer(CommandBuffer, Device, u64, Arc<Mutex<Vec<Owner>>>, CommandQueue, Mutex<Option<Arc<crate::completion::Completion>>>, Arc<crate::depth_stencil::Pool>, Arc<crate::depth_stencil::Session>);
 static COMMAND_BUFFER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[unsafe(no_mangle)]
@@ -2767,7 +2765,7 @@ pub extern "C" fn nmb_command_buffer_new(queue: *mut NmbQueue) -> *mut NmbComman
         command.add_completed_handler(move |_| held.lock().unwrap_or_else(|e| e.into_inner()).clear())
             .map_err(e("resource retirement"))?;
         Ok(boxed(NmbCommandBuffer(command, queue.device().clone(),
-            id, owners, queue.clone(), Mutex::new(None), pool)))
+            id, owners, queue.clone(), Mutex::new(None), pool, Arc::new(crate::depth_stencil::Session::default()))))
     })
 }
 
@@ -2871,6 +2869,7 @@ pub extern "C" fn nmb_command_buffer_commit(command_buffer: *mut NmbCommandBuffe
         let mut completion = buffer.5.lock().unwrap_or_else(|e| e.into_inner());
         if completion.is_none() { *completion = Some(crate::completion::Completion::attach(&buffer.0).map_err(e("completion handler"))?); }
         drop(completion);
+        buffer.7.flush()?;
         buffer.0.commit().map_err(e("commit"))?;
         Ok(true)
     });
@@ -3042,6 +3041,7 @@ pub extern "C" fn nmb_shared_event_notify(event: *mut NmbEvent, value: u64, hand
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_signal_event(command_buffer: *mut NmbCommandBuffer, event: *mut NmbEvent, value: u64) -> bool {
     guard(false, || {
+        get(command_buffer)?.7.flush()?;
         get(command_buffer)?.0.encode_signal_event(get(event)?.as_ref(), value).map_err(e("signal event"))?;
         Ok(true)
     })
@@ -3050,6 +3050,7 @@ pub extern "C" fn nmb_command_buffer_signal_event(command_buffer: *mut NmbComman
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_wait_event(command_buffer: *mut NmbCommandBuffer, event: *mut NmbEvent, value: u64) -> bool {
     guard(false, || {
+        get(command_buffer)?.7.flush()?;
         get(command_buffer)?.0.encode_wait_for_event(get(event)?.as_ref(), value).map_err(e("wait for event"))?;
         Ok(true)
     })
@@ -3105,6 +3106,8 @@ pub struct NmbEncoder {
     command_buffer_id: u64,
     kind: NmbEncoderKind,
     separated_depth_stencil: Option<crate::depth_stencil::Emulation>,
+    packed_aspects: u8,
+    owners: Arc<Mutex<Vec<Owner>>>,
 }
 
 enum NmbEncoderKind {
@@ -3127,10 +3130,12 @@ pub extern "C" fn nmb_compute_encoder_with_dispatch(command_buffer: *mut NmbComm
             _ => return Err("invalid compute dispatch type".into()),
         };
         let cb = get(command_buffer)?;
+        cb.7.flush()?;
         Ok(boxed(NmbEncoder {
             command_buffer_id: cb.2,
             kind: NmbEncoderKind::Compute(cb.0.compute_command_encoder(dispatch).map_err(e("compute encoder"))?),
             separated_depth_stencil: None,
+            packed_aspects:0, owners:cb.3.clone(),
         }))
     })
 }
@@ -3139,10 +3144,12 @@ pub extern "C" fn nmb_compute_encoder_with_dispatch(command_buffer: *mut NmbComm
 pub extern "C" fn nmb_blit_encoder_new(command_buffer: *mut NmbCommandBuffer) -> *mut NmbEncoder {
     guard(std::ptr::null_mut(), || {
         let cb = get(command_buffer)?;
+        cb.7.flush()?;
         Ok(boxed(NmbEncoder {
             command_buffer_id: cb.2,
             kind: NmbEncoderKind::Blit(cb.0.blit_command_encoder().map_err(e("blit encoder"))?),
             separated_depth_stencil: None,
+            packed_aspects:0, owners:cb.3.clone(),
         }))
     })
 }
@@ -3189,6 +3196,20 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
                                          -> *mut NmbEncoder {
     guard(std::ptr::null_mut(), || {
         let d = get(descriptor)?;
+        let cb = get(command_buffer)?;
+        let shared = if d.depth.load<=2 && d.stencil.load<=2
+            && d.depth.level==0 && d.depth.slice==0 && d.stencil.level==0 && d.stencil.slice==0
+            && d.depth.resolve_texture.is_null() && d.stencil.resolve_texture.is_null() && d.array_length<=1 {
+            match (optional(d.depth.texture)?.and_then(|t|t.0.peek()),optional(d.stencil.texture)?.and_then(|t|t.0.peek())) {
+                (Some(depth),Some(stencil)) => {
+                    if !same_device(depth.device(),&cb.1)||!same_device(stencil.device(),&cb.1) {return Err("depth/stencil attachment belongs to another device".into());}
+                    let shared=Texture::share_fresh_pair(&depth,&stencil)?;
+                    if shared.is_some() {cb.7.flush()?;}
+                    shared
+                },
+                _=>None,
+            }
+        } else {None};
         let mut pass = RenderPassDescriptor::default();
         for (slot, a) in pass.color_attachments.iter_mut().zip(d.colors.iter()) {
             slot.texture = texture_of(a)?;
@@ -3204,7 +3225,7 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
             slot.clear_color = ClearColor::new(a.clear[0], a.clear[1], a.clear[2], a.clear[3]);
         }
         let depth = &mut pass.depth_attachment;
-        depth.texture = texture_of(&d.depth)?;
+        depth.texture = if let Some((depth,_))=&shared {Some((**depth).clone())}else{texture_of(&d.depth)?};
         depth.resolve_texture = optional(d.depth.resolve_texture)?.map(|t| t.0.live().map(|t| (**t).clone())).transpose()?;
         depth.resolve_level = narrow(d.depth.resolve_level)?;
         depth.resolve_slice = narrow(d.depth.resolve_slice)?;
@@ -3217,7 +3238,7 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
         depth.store_action = StoreAction::from_raw(d.depth.store).map_err(e("store action"))?;
         depth.clear_depth = d.depth.clear[0];
         let stencil = &mut pass.stencil_attachment;
-        stencil.texture = texture_of(&d.stencil)?;
+        stencil.texture = if let Some((_,stencil))=&shared {Some((**stencil).clone())}else{texture_of(&d.stencil)?};
         stencil.resolve_texture = optional(d.stencil.resolve_texture)?.map(|t| t.0.live().map(|t| (**t).clone())).transpose()?;
         stencil.resolve_level = narrow(d.stencil.resolve_level)?;
         stencil.resolve_slice = narrow(d.stencil.resolve_slice)?;
@@ -3239,15 +3260,32 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
         if !d.visibility.is_null() {
             pass.visibility_result_buffer = Some((**get(d.visibility)?.0.live()?).clone());
         }
-        let cb = get(command_buffer)?;
+        let physical_depth=if let Some((depth,_))=&shared {depth.packed_attachment()} else {optional(d.depth.texture)?.map(|t|t.0.live().map(|t|t.packed_attachment())).transpose()?.unwrap_or(false)};
+        let physical_stencil=if let Some((_,stencil))=&shared {stencil.packed_attachment()} else {optional(d.stencil.texture)?.map(|t|t.0.live().map(|t|t.packed_attachment())).transpose()?.unwrap_or(false)};
+        let packed_aspects=(physical_depth as u8)|((physical_stencil as u8)<<1);
+        for source in [&d.depth,&d.stencil].into_iter().chain(d.colors.iter()) {
+            if let Some(t)=optional(source.texture)? {cb.3.lock().unwrap_or_else(|e|e.into_inner()).push(t.0.live()?.ownership.clone());}
+        }
         let mut separated_depth_stencil = None;
-        let encoder = match cb.0.render_command_encoder(&pass) {
+        let reuse = match (optional(d.depth.texture)?, optional(d.stencil.texture)?) {
+            (Some(depth),Some(stencil)) => cb.7.matches(&pass,&*depth.0.live()?,&*stencil.0.live()?),
+            _ => false,
+        };
+        if !reuse { cb.7.flush()?; }
+        // A matching continuation already took the DepthStencilViews fallback at the same
+        // original image/level/slice; don't open a rendering on its stale original textures.
+        let original = if reuse {
+            Err(metal2vulkan_runtime::Error::Unsupported(metal2vulkan_runtime::Gap::RenderPass {
+                kind: metal2vulkan_runtime::RenderPassKind::DepthStencilViews,
+            }))
+        } else { cb.0.render_command_encoder(&pass) };
+        let encoder = match original {
             Ok(encoder) => encoder,
             Err(metal2vulkan_runtime::Error::Unsupported(metal2vulkan_runtime::Gap::RenderPass {
                 kind: metal2vulkan_runtime::RenderPassKind::DepthStencilViews,
             })) => {
-                let emulation = crate::depth_stencil::Emulation::prepare(&cb.6, &cb.1, &cb.0, &mut pass,
-                    get(d.depth.texture)?.0.live()?.backing_identity(), get(d.stencil.texture)?.0.live()?.backing_identity())?;
+                let emulation = crate::depth_stencil::Emulation::prepare_cached(&cb.6, &cb.1, &cb.0, &mut pass,
+                    &*get(d.depth.texture)?.0.live()?, &*get(d.stencil.texture)?.0.live()?, &cb.7)?;
                 cb.3.lock().unwrap_or_else(|e| e.into_inner()).push(emulation.owner());
                 let encoder = cb.0.render_command_encoder(&pass).map_err(e("packed depth/stencil encoder"))?;
                 separated_depth_stencil = Some(emulation);
@@ -3259,6 +3297,8 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
             command_buffer_id: cb.2,
             kind: NmbEncoderKind::Render(encoder),
             separated_depth_stencil,
+            packed_aspects,
+            owners:cb.3.clone(),
         }))
     })
 }
@@ -3344,6 +3384,7 @@ pub extern "C" fn nmb_encoder_use_resource(encoder: *mut NmbEncoder, buffer: *co
         let texture = optional(texture)?.map(|t| t.0.live()).transpose()?;
         if let Some(ref tex) = texture {
             tex.refresh_ycbcr_for_use(enc.command_buffer_id)?;
+            if tex.packed_attachment() {enc.owners.lock().unwrap_or_else(|e|e.into_inner()).push(tex.ownership.clone());}
         }
         let resource = match (buffer.as_deref(), texture.as_deref()) {
             (Some(b), None) => RuntimeResource::Buffer(b),
@@ -3472,6 +3513,7 @@ pub extern "C" fn nmb_encoder_set_texture(encoder: *mut NmbEncoder, stage: u32, 
         let texture = optional(texture)?.map(|t| t.0.slot()).transpose()?;
         if let Some(ref tex) = texture {
             tex.refresh_ycbcr_for_use(enc.command_buffer_id)?;
+            if tex.packed_attachment() {enc.owners.lock().unwrap_or_else(|e|e.into_inner()).push(tex.ownership.clone());}
         }
         let redirected = match (enc.separated_depth_stencil.as_ref(), texture.as_deref()) {
             (Some(separated), Some(texture)) => separated.redirected(texture)?,
@@ -3545,7 +3587,12 @@ pub extern "C" fn nmb_compute_dispatch_indirect(encoder: *mut NmbEncoder, buffer
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_pipeline(encoder: *mut NmbEncoder, pipeline: *mut NmbRenderPipeline) -> bool {
     guard(false, || {
-        render(encoder)?.set_render_pipeline_state(&get(pipeline)?.0).map_err(e("render pipeline"))?;
+        let mask=get(encoder)?.packed_aspects;
+        let variant=get(pipeline)?.0.packed_variant(mask)?;
+        if let Some(state)=variant {
+            render(encoder)?.set_render_pipeline_state(&state).map_err(e("packed render pipeline"))?;
+            get(encoder)?.owners.lock().unwrap_or_else(|e|e.into_inner()).push(state.ownership.clone());
+        } else {render(encoder)?.set_render_pipeline_state(&get(pipeline)?.0).map_err(e("render pipeline"))?;}
         Ok(true)
     })
 }
@@ -3657,6 +3704,7 @@ pub extern "C" fn nmb_render_set_depth_store_action(encoder: *mut NmbEncoder, ac
         render(encoder)?
             .set_depth_store_action(action)
             .map_err(e("depth store action"))?;
+        if let Some(separated) = get_mut(encoder)?.separated_depth_stencil.as_mut() { separated.set_store(0,action); }
         Ok(true)
     })
 }
@@ -3668,6 +3716,7 @@ pub extern "C" fn nmb_render_set_stencil_store_action(encoder: *mut NmbEncoder, 
         render(encoder)?
             .set_stencil_store_action(action)
             .map_err(e("stencil store action"))?;
+        if let Some(separated) = get_mut(encoder)?.separated_depth_stencil.as_mut() { separated.set_store(1,action); }
         Ok(true)
     })
 }
@@ -4046,6 +4095,19 @@ pub extern "C" fn nmb_queue_new_with_max_command_buffer_count(device: *mut NmbDe
 pub extern "C" fn nmb_command_buffer_diagnostic_id(buffer: *const NmbCommandBuffer) -> u64 {
     guard(0, || Ok(get(buffer)?.2))
 }
+
+/// Copies depth/stencil transfer commands, payload bytes and adjacent-pass reuse counts.
+/// `out` addresses three u64 words.
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_command_buffer_depth_stencil_stats(buffer: *const NmbCommandBuffer, out: *mut u64) -> bool {
+    guard(false, || {
+        if out.is_null() { return Err("null depth/stencil statistics".into()); }
+        let stats=get(buffer)?.7.stats();
+        // SAFETY: the caller provides the three-word output declared by the C ABI.
+        unsafe {std::ptr::copy_nonoverlapping(stats.as_ptr(),out,3);}
+        Ok(true)
+    })
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_gpu_diagnostic_hook(hook: extern "C" fn(u32,u64,u64,u64)) {
     crate::trace::set_diagnostic_hook(hook);
@@ -4413,9 +4475,10 @@ pub extern "C" fn nmb_command_buffer_keep(command: *const NmbCommandBuffer, reso
         let owner: Owner = match kind {
             0 => get(resource.cast::<NmbBuffer>())?.0.live()?.ownership.clone(),
             1 => {
-                let tex = get(resource.cast::<NmbTexture>())?.0.live()?;
+                let texture=&get(resource.cast::<NmbTexture>())?.0;
+                let tex=match texture.peek() {Some(tex)=>tex,None=>texture.live()?};
                 tex.refresh_ycbcr_for_use(get(command)?.2)?;
-                tex.ownership.clone()
+                Arc::new((*tex).clone())
             },
             2 => get(resource.cast::<NmbSampler>())?.1.clone(),
             3 => get(resource.cast::<NmbComputePipeline>())?.0.ownership.clone(),
@@ -4429,22 +4492,220 @@ pub extern "C" fn nmb_command_buffer_keep(command: *const NmbCommandBuffer, reso
 }
 
 #[cfg(test)]
-mod worker_start_tests {
+mod shared_depth_stencil_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static STARTED: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn worker_start() {
-        STARTED.fetch_add(1, Ordering::SeqCst);
+    fn why()->String {unsafe{CStr::from_ptr(nmb_last_error())}.to_string_lossy().into_owned()}
+    #[test]
+    #[ignore="requires Vulkan; full C ABI shared placement and exact plane values"]
+    fn gpu_shared_depth_stencil_keeps_one_storage_across_encoders_and_submissions() {
+        use crate::resources::{Buffer,ResourceOptions};
+        use metal2vulkan::pipeline::{RenderPipelineDescriptor,StageSource};
+        let cache=std::env::temp_dir().join(format!("nmb-shared-ds-{}",std::process::id()));
+        std::fs::create_dir_all(&cache).unwrap();
+        let path=std::ffi::CString::new(cache.to_str().unwrap()).unwrap();
+        let device=unsafe{nmb_device_open(c"libvulkan.so.1".as_ptr(),path.as_ptr())};assert!(!device.is_null(),"{}",why());
+        let raw=get(device).unwrap().0.clone();
+        let queue=nmb_queue_new(device);assert!(!queue.is_null());
+        let make=|format| {
+            let d=NmbTextureDescriptor{kind:2,format,width:64,height:48,depth:1,levels:1,samples:1,array_length:1,usage:5,
+                options:32,rotation:0,framebuffer_only:0,is_drawable:0,swizzle:0,allow_gpu_optimized_contents:1};
+            let t=nmb_texture_new(device,&d);assert!(!t.is_null(),"{}",why());t
+        };
+        let invalid=NmbTextureDescriptor{kind:2,format:252,width:0,height:48,depth:1,levels:1,samples:1,array_length:1,usage:5,
+            options:32,rotation:0,framebuffer_only:0,is_drawable:0,swizzle:0,allow_gpu_optimized_contents:1};
+        assert!(nmb_texture_new(device,&invalid).is_null(),"deferred texture descriptors must be checked at creation");
+        let depth=make(252);let stencil=make(253);let other=make(253);
+        let sources=|d,s,load| {
+            let mut p:NmbRenderPassDescriptor=unsafe{std::mem::zeroed()};
+            p.depth.texture=d;p.depth.load=load;p.depth.store=1;p.depth.clear[0]=0.25;
+            p.stencil.texture=s;p.stencil.load=load;p.stencil.store=1;p.stencil.clear[0]=0x65 as f64;p
+        };
+        let end=|command|{assert!(nmb_command_buffer_commit(command),"{}",why());assert_eq!(nmb_command_buffer_wait(command,10000),0,"{}",why());nmb_command_buffer_release(command);};
+        let read=|d:*mut NmbTexture,s:*mut NmbTexture| {
+            let depth=get(d).unwrap().0.live().unwrap();let stencil=get(s).unwrap().0.live().unwrap();
+            let db=Buffer::allocate(&raw,256*48,ResourceOptions::shared(),None).unwrap();
+            let sb=Buffer::allocate(&raw,256*48,ResourceOptions::shared(),None).unwrap();
+            let q=raw.new_command_queue(16).unwrap();let c=q.command_buffer().unwrap();let mut b=c.blit_command_encoder().unwrap();
+            let layout=metal2vulkan_runtime::BufferLayout{bytes_per_row:256,..Default::default()};
+            b.copy_from_texture_to_buffer(&*depth,Default::default(),[64,48,1],&db,layout).unwrap();
+            b.copy_from_texture_to_buffer(&*stencil,Default::default(),[64,48,1],&sb,layout).unwrap();b.end_encoding();
+            crate::finish(&c,&q,vec![depth.ownership.clone(),stencil.ownership.clone(),db.ownership.clone(),sb.ownership.clone()]).unwrap();
+            let d=unsafe{std::slice::from_raw_parts(db.contents().unwrap().as_ptr(),256*48)}.to_vec();
+            let s=unsafe{std::slice::from_raw_parts(sb.contents().unwrap().as_ptr(),256*48)}.to_vec();(d,s)
+        };
+        let check=|d,s,z:f32,st| {let(db,sb)=read(d,s);for y in 0..48 {for x in 0..64 {assert_eq!(&db[y*256+x*4..y*256+x*4+4],&z.to_le_bytes(),"depth {x},{y}");assert_eq!(sb[y*256+x],st,"stencil {x},{y}");}}};
+        let command=nmb_command_buffer_new(queue);let pass=sources(depth,stencil,2);
+        let mut described: NmbTextureDescriptor=unsafe{std::mem::zeroed()};
+        nmb_texture_describe(depth,&mut described);assert_eq!(described.format,252);
+        assert!(nmb_command_buffer_keep(command,depth.cast(),1));
+        let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());assert!(nmb_encoder_end(encoder),"{}",why());
+        let d=get(depth).unwrap().0.live().unwrap();let s=get(stencil).unwrap().0.live().unwrap();
+        assert!(d.packed_attachment()&&s.packed_attachment());assert_eq!(d.backing_identity(),s.backing_identity());
+        let identity=d.backing_identity();drop((d,s));
+        // Non-render observers and commit keep the same authoritative image; no unpack.
+        let blit=nmb_blit_encoder_new(command);assert!(!blit.is_null());assert!(nmb_encoder_end(blit));
+        let mut stats=[0;3];assert!(nmb_command_buffer_depth_stencil_stats(command,stats.as_mut_ptr()));assert_eq!(stats,[0,0,0]);
+        end(command);check(depth,stencil,0.25,0x65);
+        // Load in a later command buffer, still without compatibility transfers.
+        let command=nmb_command_buffer_new(queue);let pass=sources(depth,stencil,1);
+        let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());assert!(nmb_encoder_end(encoder));
+        assert!(nmb_command_buffer_depth_stencil_stats(command,stats.as_mut_ptr()));assert_eq!(stats,[0,0,0]);end(command);
+        assert_eq!(get(depth).unwrap().0.live().unwrap().backing_identity(),identity);
+        // A depth-only pass needs a physical-format pipeline variant, and preserves stencil.
+        let library=crate::library::Library::from_air(crate::FIXTURE_AIR).unwrap();
+        let vertex=library.new_function_with_name("colored_vertex").unwrap();
+        let mut pd=RenderPipelineDescriptor::new(StageSource::Function(vertex.function_descriptor()));pd.depth_format=Some(PixelFormat::Depth32Float);
+        let pipeline=boxed(NmbRenderPipeline(crate::pipelines::render(&raw,&pd).unwrap()));
+        let positions:[[f32;2];3]=[[-1.,1.],[1.,1.],[-1.,-1.]];
+        let bytes:Vec<u8>=positions.iter().flatten().flat_map(|v|v.to_le_bytes()).collect();
+        let vb=boxed(NmbBuffer(Resource::fixed(Buffer::allocate(&raw,bytes.len() as u64,ResourceOptions::shared(),Some(&bytes)).unwrap()),false));
+        let colors=boxed(NmbBuffer(Resource::fixed(Buffer::allocate(&raw,48,ResourceOptions::shared(),Some(&[0;48])).unwrap()),false));
+        let command=nmb_command_buffer_new(queue);let mut pass=sources(depth,std::ptr::null_mut(),2);pass.depth.clear[0]=0.75;
+        let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());
+        assert!(nmb_render_set_pipeline(encoder,pipeline),"{}",why());
+        assert!(nmb_encoder_set_buffer(encoder,1,vb,0,0));assert!(nmb_encoder_set_buffer(encoder,1,colors,0,1));
+        assert!(nmb_render_draw(encoder,3,0,3,1,0),"{}",why());
+        assert!(nmb_encoder_end(encoder));nmb_render_pipeline_release(pipeline);nmb_buffer_release(vb);nmb_buffer_release(colors);end(command);
+        check(depth,stencil,0.75,0x65);
+        // The stencil-only pipeline uses the same combined physical format too.
+        let mut pd=RenderPipelineDescriptor::new(StageSource::Function(vertex.function_descriptor()));pd.stencil_format=Some(PixelFormat::Stencil8);
+        let pipeline=boxed(NmbRenderPipeline(crate::pipelines::render(&raw,&pd).unwrap()));
+        let vb=boxed(NmbBuffer(Resource::fixed(Buffer::allocate(&raw,bytes.len() as u64,ResourceOptions::shared(),Some(&bytes)).unwrap()),false));
+        let colors=boxed(NmbBuffer(Resource::fixed(Buffer::allocate(&raw,48,ResourceOptions::shared(),Some(&[0;48])).unwrap()),false));
+        let command=nmb_command_buffer_new(queue);let pass=sources(std::ptr::null_mut(),stencil,2);
+        let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());
+        assert!(nmb_render_set_pipeline(encoder,pipeline),"{}",why());assert!(nmb_encoder_set_buffer(encoder,1,vb,0,0));assert!(nmb_encoder_set_buffer(encoder,1,colors,0,1));
+        assert!(nmb_render_draw(encoder,3,0,3,1,0),"{}",why());assert!(nmb_encoder_end(encoder));
+        nmb_render_pipeline_release(pipeline);nmb_buffer_release(vb);nmb_buffer_release(colors);end(command);check(depth,stencil,0.75,0x65);
+        // Read both logical aspects in place, through actual shader slots. No shadow
+        // or compatibility transfer is recorded when native feedback is selected.
+        let fixture=cache.join("stencil-feedback.ll");
+        std::fs::write(&fixture,include_str!("fixtures/stencil-feedback.ll")).unwrap();
+        let air=cache.join("stencil-feedback.air");
+        assert!(std::process::Command::new("llvm-as").arg(&fixture).arg("-o").arg(&air).status().unwrap().success());
+        let sl=crate::library::Library::from_air(&std::fs::read(air).unwrap()).unwrap();
+        let mut sampling_shadows=0;
+        for is_stencil in [false,true] {
+            let color=make(70);
+            let fragment=if is_stencil {sl.new_function_with_name("stencil_feedback")}else{library.new_function_with_name("first_texel_fragment")}.unwrap();
+            let mut pd=RenderPipelineDescriptor::new(StageSource::Function(vertex.function_descriptor()));
+            pd.fragment=Some(StageSource::Function(fragment.function_descriptor()));
+            pd.color_attachments[0]=Some(metal2vulkan::pipeline::ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
+            pd.depth_format=Some(PixelFormat::Depth32Float);pd.stencil_format=Some(PixelFormat::Stencil8);crate::depth_stencil::normalize_pipeline(&mut pd);
+            let pipeline=boxed(NmbRenderPipeline(crate::pipelines::render(&raw,&pd).unwrap()));
+            let vb=boxed(NmbBuffer(Resource::fixed(Buffer::allocate(&raw,bytes.len() as u64,ResourceOptions::shared(),Some(&bytes)).unwrap()),false));
+            let colors=boxed(NmbBuffer(Resource::fixed(Buffer::allocate(&raw,48,ResourceOptions::shared(),Some(&[0;48])).unwrap()),false));
+            let before=raw.counters().metrics();let command=nmb_command_buffer_new(queue);
+            let mut pass=sources(depth,stencil,1);pass.colors[0].texture=color;pass.colors[0].load=2;pass.colors[0].store=1;
+            let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());
+            assert!(nmb_render_set_pipeline(encoder,pipeline),"{}",why());
+            assert!(nmb_encoder_set_buffer(encoder,1,vb,0,0));assert!(nmb_encoder_set_buffer(encoder,1,colors,0,1));
+            assert!(nmb_encoder_set_texture(encoder,2,if is_stencil{stencil}else{depth},0),"{}",why());
+            assert!(nmb_render_draw(encoder,3,0,3,1,0),"{}",why());assert!(nmb_encoder_end(encoder));
+            assert!(nmb_command_buffer_depth_stencil_stats(command,stats.as_mut_ptr()));assert_eq!(stats,[0,0,0]);end(command);
+            let after=raw.counters().metrics();sampling_shadows+=after.attachment_read_copies-before.attachment_read_copies;
+            if std::env::var("NATIVE_METAL_DS_FEEDBACK").as_deref()==Ok("1") {assert_eq!(after.attachment_read_copies-before.attachment_read_copies,0);}
+            let output=Buffer::allocate(&raw,256*48,ResourceOptions::shared(),None).unwrap();
+            let q=raw.new_command_queue(16).unwrap();let c=q.command_buffer().unwrap();let mut b=c.blit_command_encoder().unwrap();
+            b.copy_from_texture_to_buffer(&*get(color).unwrap().0.live().unwrap(),Default::default(),[64,48,1],&output,metal2vulkan_runtime::BufferLayout{bytes_per_row:256,..Default::default()}).unwrap();b.end_encoding();crate::finish(&c,&q,vec![output.ownership.clone()]).unwrap();
+            let actual=unsafe{std::slice::from_raw_parts(output.contents().unwrap().as_ptr(),256*48)};
+            let expected=if is_stencil{0x65i16}else{191};
+            for y in 0..12 {for x in 0..16 {assert!((actual[y*256+x*4] as i16-expected).abs()<=1,"shared sample {is_stencil} {x},{y}: {}",actual[y*256+x*4]);}}
+            nmb_render_pipeline_release(pipeline);nmb_buffer_release(vb);nmb_buffer_release(colors);nmb_texture_release(color);
+        }
+        // A changed partner uses aspect copies without rebinding either live placement.
+        let command=nmb_command_buffer_new(queue);let mut pass=sources(depth,other,2);pass.stencil.clear[0]=0x33 as f64;
+        let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());
+        let emulated=get(encoder).unwrap().separated_depth_stencil.as_ref().unwrap();
+        assert!(emulated.redirected(&get(stencil).unwrap().0.live().unwrap()).unwrap().is_none(),"the other plane of the attached depth is not this pass's stencil");
+        assert!(emulated.redirected(&get(other).unwrap().0.live().unwrap()).unwrap().is_some());
+        assert!(nmb_encoder_end(encoder));
+        let observer=nmb_blit_encoder_new(command);assert!(!observer.is_null());assert!(nmb_encoder_end(observer));
+        assert!(nmb_command_buffer_depth_stencil_stats(command,stats.as_mut_ptr()));assert_eq!(stats,[4,64*48*5*2,0]);end(command);
+        assert_eq!(get(depth).unwrap().0.live().unwrap().backing_identity(),identity);
+        check(depth,stencil,0.25,0x65);check(depth,other,0.25,0x33);
+        // Recording order must not change logical storage. Submit two recorded
+        // buffers in reverse order; the final values follow GPU execution order.
+        let first=nmb_command_buffer_new(queue);let mut p=sources(depth,stencil,2);p.depth.clear[0]=0.125;p.stencil.clear[0]=0x11 as f64;
+        let e=nmb_render_encoder_new(first,&p);assert!(!e.is_null(),"{}",why());assert!(nmb_encoder_end(e));
+        let second=nmb_command_buffer_new(queue);let mut p=sources(depth,other,2);p.depth.clear[0]=0.875;p.stencil.clear[0]=0x22 as f64;
+        let e=nmb_render_encoder_new(second,&p);assert!(!e.is_null(),"{}",why());assert!(nmb_encoder_end(e));
+        end(second);end(first);check(depth,stencil,0.125,0x11);check(depth,other,0.125,0x22);
+        // Public views retain the already fixed physical storage.
+        let view=nmb_texture_new_view(depth,252,2,std::ptr::null(),std::ptr::null(),true);assert!(!view.is_null(),"{}",why());
+        let command=nmb_command_buffer_new(queue);let pass=sources(depth,stencil,2);
+        let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());assert!(nmb_encoder_end(encoder));end(command);
+        check(depth,stencil,0.25,0x65);
+        nmb_texture_release(depth);nmb_texture_release(stencil);nmb_texture_release(other);
+        // With purging disabled, public views have no Cell tie. Their own ownership
+        // must retain hidden root descriptor grants after both frontend parents go.
+        let probes:Vec<_>=(0..16).map(|_|make(70)).collect();
+        for probe in probes {nmb_texture_release(probe);}nmb_texture_release(view);
+        // Fresh images read zero. Initial Load and partial Clear can choose shared
+        // storage too, and later clears retain the same allocation.
+        for partial in [false,true] {
+            let d=make(252);let s=make(253);let command=nmb_command_buffer_new(queue);
+            let mut pass=sources(d,s,if partial{2}else{1});if partial{pass.width=17;pass.height=7;}
+            let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());assert!(nmb_encoder_end(encoder));end(command);
+            assert!(get(d).unwrap().0.live().unwrap().packed_attachment());
+            let(db,sb)=read(d,s);
+            for y in 0..48 {for x in 0..64 {
+                let clear=partial&&x<32&&y<32;let z=if clear{0.25f32}else{0.0};let st=if clear{0x65}else{0};
+                assert_eq!(&db[y*256+x*4..y*256+x*4+4],&z.to_le_bytes());assert_eq!(sb[y*256+x],st);
+            }}
+            let frozen=get(d).unwrap().0.live().unwrap().backing_identity();
+            let command=nmb_command_buffer_new(queue);let pass=sources(d,s,2);
+            let encoder=nmb_render_encoder_new(command,&pass);assert!(!encoder.is_null(),"{}",why());assert!(nmb_encoder_end(encoder));end(command);
+            assert_eq!(get(d).unwrap().0.live().unwrap().backing_identity(),frozen);
+            check(d,s,0.25,0x65);nmb_texture_release(d);nmb_texture_release(s);
+        }
+        println!("SHARED_DS_PASS cross-CB copies=0, sampling_shadows={sampling_shadows}; depth/stencil readback and changed-partner fallback preserved");
+        nmb_queue_release(queue);nmb_device_release(device);drop(raw);let _=std::fs::remove_dir_all(cache);
     }
     #[test]
-    fn device_worker_callback_is_installed_before_open_returns() {
-        let root = std::env::temp_dir().join(format!("nmb-worker-start-{}", std::process::id()));
-        let cache = std::ffi::CString::new(root.to_str().unwrap()).unwrap();
-        STARTED.store(0, Ordering::SeqCst);
-        let device = unsafe { nmb_device_open_with_worker_start(c"libvulkan.so.1".as_ptr(), cache.as_ptr(), Some(worker_start)) };
-        assert!(!device.is_null(), "{}", unsafe { std::ffi::CStr::from_ptr(nmb_last_error()) }.to_string_lossy());
-        assert_eq!(STARTED.load(Ordering::SeqCst), 4);
-        nmb_device_release(device);
-        std::fs::remove_dir_all(root).unwrap();
+    #[ignore="requires Vulkan; fixed workload compares compatibility and ordinary packed rendering"]
+    fn gpu_depth_stencil_storage_matches_normal_rendering() {
+        use crate::resources::{Buffer,ResourceOptions};
+        let mode=std::env::var("NMB_DS_BENCH_MODE").unwrap_or_else(|_|"shared".into());
+        let normal=mode=="normal";
+        let cache=std::env::temp_dir().join(format!("nmb-ds-storage-{}",std::process::id()));std::fs::create_dir_all(&cache).unwrap();
+        let path=std::ffi::CString::new(cache.to_str().unwrap()).unwrap();
+        let device=unsafe{nmb_device_open(c"libvulkan.so.1".as_ptr(),path.as_ptr())};assert!(!device.is_null(),"{}",why());
+        let raw=get(device).unwrap().0.clone();let queue=nmb_queue_new(device);
+        let make=|format| {
+            let d=NmbTextureDescriptor{kind:2,format,width:64,height:48,depth:1,levels:1,samples:1,array_length:1,usage:5,
+                options:32,rotation:0,framebuffer_only:0,is_drawable:0,swizzle:0,allow_gpu_optimized_contents:1};
+            let t=nmb_texture_new(device,&d);assert!(!t.is_null(),"{}",why());t
+        };
+        let depth=make(if normal{260}else{252});let stencil=if normal{depth}else{make(253)};
+        let(mut copies,mut bytes,mut gpu_ns)=(0,0,0);
+        for submission in 0..4 {
+            let command=nmb_command_buffer_new(queue);
+            for pass_no in 0..4 {
+                let mut pass:NmbRenderPassDescriptor=unsafe{std::mem::zeroed()};
+                let load=if submission==0&&pass_no==0{2}else{1};
+                pass.depth.texture=depth;pass.depth.load=load;pass.depth.store=1;pass.depth.clear[0]=0.25;
+                pass.stencil.texture=stencil;pass.stencil.load=load;pass.stencil.store=1;pass.stencil.clear[0]=0x65 as f64;
+                let e=nmb_render_encoder_new(command,&pass);assert!(!e.is_null(),"{}",why());assert!(nmb_encoder_end(e),"{}",why());
+            }
+            assert!(nmb_command_buffer_commit(command),"{}",why());assert_eq!(nmb_command_buffer_wait(command,10000),0,"{}",why());
+            let mut stats=[0;3];assert!(nmb_command_buffer_depth_stencil_stats(command,stats.as_mut_ptr()));copies+=stats[0];bytes+=stats[1];
+            let cb=&get(command).unwrap().0;gpu_ns+=cb.gpu_end_time().saturating_sub(cb.gpu_start_time());nmb_command_buffer_release(command);
+        }
+        let db=Buffer::allocate(&raw,256*48,ResourceOptions::shared(),None).unwrap();let sb=Buffer::allocate(&raw,256*48,ResourceOptions::shared(),None).unwrap();
+        let d=get(depth).unwrap().0.live().unwrap();let st=get(stencil).unwrap().0.live().unwrap();
+        let q=raw.new_command_queue(16).unwrap();let c=q.command_buffer().unwrap();let mut b=c.blit_command_encoder().unwrap();
+        let layout=metal2vulkan_runtime::BufferLayout{bytes_per_row:256,..Default::default()};
+        b.copy_from_texture_to_buffer_with_options(&*d,Default::default(),[64,48,1],&db,layout,metal2vulkan_runtime::BlitOption::DepthFromDepthStencil).unwrap();
+        b.copy_from_texture_to_buffer_with_options(&*st,Default::default(),[64,48,1],&sb,layout,metal2vulkan_runtime::BlitOption::StencilFromDepthStencil).unwrap();b.end_encoding();
+        crate::finish(&c,&q,vec![db.ownership.clone(),sb.ownership.clone(),d.ownership.clone(),st.ownership.clone()]).unwrap();
+        let dbytes=unsafe{std::slice::from_raw_parts(db.contents().unwrap().as_ptr(),256*48)};let sbytes=unsafe{std::slice::from_raw_parts(sb.contents().unwrap().as_ptr(),256*48)};
+        use sha2::Digest;let mut hash=sha2::Sha256::new();
+        for y in 0..48 {for x in 0..64 {let z=&dbytes[y*256+x*4..y*256+x*4+4];let stencil=sbytes[y*256+x];assert_eq!(z,&0.25f32.to_le_bytes());assert_eq!(stencil,0x65);hash.update(z);hash.update([stencil]);}}
+        let hash=hash.finalize().iter().map(|b|format!("{b:02x}")).collect::<String>();
+        if mode=="shared"||normal {assert_eq!((copies,bytes),(0,0));}else{assert_eq!((copies,bytes),(28,215040));}
+        println!("DS_STORAGE mode={mode} passes=16 submissions=4 copies={copies} bytes={bytes} gpu_ns={gpu_ns} sha256={hash}");
+        drop((d,st));nmb_texture_release(depth);if !normal{nmb_texture_release(stencil);}nmb_queue_release(queue);nmb_device_release(device);drop(raw);let _=std::fs::remove_dir_all(cache);
     }
+
 }

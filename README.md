@@ -53,6 +53,16 @@ D32S8 scratch image per queue. GPU buffer/plane copies load the source planes an
 store the rounded render area back to the original textures. Pipeline formats
 and sampled attachment aliases use the packed image. Scratch ownership lasts
 through completion, and a two-entry cache bounds idle allocations.
+Copies are pruned per aspect using Load/Store actions. Clear and DontCare load
+only the area outside the rounded render band; Store DontCare omits writeback.
+Adjacent passes in one command buffer retain the packed image for the same
+owned texture pair and subresources. Other render targets, blit/compute encoders,
+events and commit materialize pending writes. Imported, buffer-backed and heap
+textures do not retain dirty data between passes. Source textures and descriptor
+indices stay alive until materialization and GPU retirement.
+`NATIVE_METAL_DS_PRUNE=0` and `NATIVE_METAL_DS_CONTINUE=0` select the reference
+paths at process start. `nmb_command_buffer_depth_stencil_stats` returns three
+u64 counters: plane-copy commands, copied payload bytes and reused passes.
 A depth/stencil attachment sampled during its pass uses a GPU shadow of the
 latest rendered contents. Shadow copies split depth and stencil aspects into
 separate Vulkan regions and refresh after a barrier. Single-sample, non-layered
@@ -60,6 +70,17 @@ passes without resolves are supported. Other shapes
 return an explicit error. The ignored Vulkan test in `NativeMetalDepthStencil.rs`
 checks plane values, Load/Clear/Store, untouched pixels outside the render band,
 actual drawing and a stencil aspect view; run it with a CPU ICD or GPU.
+
+Runtime patch 0093 adds opt-in native depth/stencil attachment feedback. It
+sets image usage, pipeline flags or dynamic aspects, both attachment layouts and
+full render-boundary ordering for depth/stencil reads. The default remains GPU
+shadows. `m2v-ds-feedback=1` maps to `NATIVE_METAL_DS_FEEDBACK=1` at device
+creation; `m2v-ds-prune=0` and `m2v-ds-continue=0` select reference copies.
+`test-adreno-depth-stencil-compare.py` alternates shadow, native dynamic and
+native static paths, checks depth and unsigned stencil reads before/after writes,
+compares full color-buffer SHA-256 and records shadow traffic and ICD timestamps.
+Turnip may disable GMEM for sampled feedback; qualify Uke frame times before
+changing the default.
 
 Runtime patch 0091 restricts unknown usage on block-compressed textures to
 sampling and format views. Unity also explicitly requests ShaderRead | RenderTarget
@@ -90,3 +111,60 @@ and unsupported-option refusal. The Metal interface suite tests an offset,
 row-padded A8 subregion round trip and untouched bytes outside it.
 
 End-to-end macOS 27.3 (`26C5035r`) rendering, live window dragging, zero-copy host-import linear textures and fault-free SMMU/GPU execution have been validated on `sheng` (Adreno 740).
+
+A comparison package can carry the read-only `NativeAdrenoMetal.ds-feedback` marker beside the bundle to enable native feedback with the same executable and kernel arguments; Uke already uses 999 command-line bytes.
+
+## Shared depth/stencil storage
+
+Owned private, single-level, single-layer, single-sample D32 and S8 render targets
+can defer their physical placement. Their first paired pass chooses one D32S8
+image with separate logical aspect views; metadata queries and command retention
+leave placement deferred. Initial Load and partial Clear preserve the runtime's
+zero-initialized untouched pixels. Later render, sampling, blit and submissions
+use this image directly. Native feedback also removes attachment-read shadows.
+
+First GPU use, public view or argument-buffer export fixes a placement for that
+allocation. Existing independent placements, changed partners, heaps and imports
+use the plane-copy fallback. This keeps descriptor identities and submission
+order stable. Depth-only/stencil-only pipelines cache the physical-format variant;
+commands retain its descriptor grants and the exact aspect-view owners.
+Runtime patch 0094 provides a D32 logical aspect over the combined Vulkan format
+and canonicalizes paired attachment views of the same image/subresource.
+
+`m2v-ds-shared=0` or the read-only sibling marker
+`NativeAdrenoMetal.ds-shared-disabled` selects the prior path. Run
+`scripts/test-adreno-shared-depth-stencil.py --output build/shared-ds-tests` from
+UniXNU after preparing the bridge manifest. With a Vulkan ICD it checks exact
+aspect/color values, zero compatibility copies across submissions, original
+fallbacks, view identity and reverse command-buffer submission. Its fixed
+16-pass/4-submission workload compares the prior path, shared logical attachments
+and ordinary combined attachments; both direct paths have zero plane copies.
+
+Comparison flag files are value-based: `1` enables the named switch, `0` disables it. Addon packages must list both states explicitly because staging preserves unlisted Data files. The shared-storage package writes `ds-shared-disabled=0`; its reference writes `1`.
+
+
+## Native split depth/stencil prototype
+
+Runtime patch 0095 negotiates `tuCheckNativeSplitDSV1` and
+`tuCmdBeginNativeSplitDSV1` through the bundled driver's device dispatcher.
+The opt-in `m2v-ds-native=1` or value-based sibling flag
+`NativeAdrenoMetal.ds-native` enables this ABI. Ordinary Vulkan rendering retains
+its same-view contract. Without both functions or a supported pair, the existing
+compatibility path remains active.
+
+ABI v1 accepts independent optimal tiled D32 and S8 images on Adreno 7xx,
+single-sample 2D views of one mip/layer, equal dimensions and no resolve or
+advanced rendering flags. Each source keeps its sampling descriptors and memory.
+The driver records non-owning command-lifetime pair metadata, with depth LRZ/UBWC
+from the depth image and stencil geometry from the stencil view. Clear and GMEM
+load/store paths select the correct plane; runtime barriers, manifest and
+retirement track both images. Pass fusion is disabled for the private pair until
+its separate contract is qualified. This does not globally force sysmem or disable
+LRZ/UBWC.
+
+The experimental package may enable `NativeAdrenoMetal.ds-native-probe=1` for a
+one-time qualification at Genshin device creation. It first writes the source
+textures independently, directly renders the pair, samples before/after a depth
+write, swaps stencil partners and verifies exact D32/S8 bytes and colors. The
+syslog result reports mismatches, actual private begin calls and shadow areas.
+This probe is opt-in and absent from clean production packages.
