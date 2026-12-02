@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 9109e37d6..085572358 100644
+index de8cb705ecca453d905d5a72b3f7b1c36310a84b..8a56d3d0f611c2dfc5204645051b76e1cd0712a3 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -646,6 +646,7 @@ pub struct OverCopyKind {
+@@ -711,6 +711,7 @@ pub struct OverCopyKind {
  /// encoder ends, all at once.
  #[derive(Clone)]
  pub struct Counters {
@@ -10,8 +10,8 @@ index 9109e37d6..085572358 100644
      atomics: Arc<Atomics>,
  }
  
-@@ -757,6 +758,11 @@ struct Atomics {
-     over_copy_bytes_imported: AtomicU64,
+@@ -869,6 +870,11 @@ struct Atomics {
+     over_copy_bytes_shared: AtomicU64,
      /// Each [`OverCause`]'s over-copies, at its index: their count and bytes.
      over_by_cause: [[AtomicU64; 2]; OVER_CAUSES],
 +    // Indexed by OverCause, then readback/upload, then operations/bytes.
@@ -22,7 +22,7 @@ index 9109e37d6..085572358 100644
      /// The first [`OVER_COPY_KINDS`] kinds copied, in that order ([`Counters::over_copy_kinds`]).
      over_kinds: Mutex<Vec<OverCopyKind>>,
      over_copies_unkept_kind: AtomicU64,
-@@ -896,6 +902,7 @@ impl Counters {
+@@ -1030,6 +1036,7 @@ impl Counters {
      /// Counters at zero, for a new device.
      pub(crate) fn new() -> Counters {
          Counters {
@@ -30,21 +30,34 @@ index 9109e37d6..085572358 100644
              atomics: Arc::default(),
          }
      }
-@@ -1388,7 +1395,13 @@ impl Counters {
-     /// [`Metrics::over_copy_bytes_imported`]; in the pair of the texture's cause; and its `kind`
-     /// kept where it is new and fewer than [`OVER_COPY_KINDS`] are kept, else, new,
-     /// [`Metrics::over_copies_unkept_kind`].
+@@ -1584,18 +1591,14 @@ impl Counters {
+     /// ([`Metrics::over_copies`], [`Metrics::over_copy_bytes`]), which count in
+     /// [`Metrics::bytes_copied`] too, and where the bytes shaders reach of the buffer are in an
+     /// imported block (`imported`), in [`Metrics::over_copies_imported`] and
+-    /// [`Metrics::over_copy_bytes_imported`]; by the class of the memory those bytes are in
+-    /// (`class`, `None` for a Managed buffer's device copy), in
+-    /// [`Metrics::over_copy_bytes_private`] or [`Metrics::over_copy_bytes_shared`]; in the pair of
+-    /// the texture's cause; and its `kind` kept where it is new and fewer than
+-    /// [`OVER_COPY_KINDS`] are kept, else, new, [`Metrics::over_copies_unkept_kind`].
+-    pub(crate) fn over_copied(
+-        &self,
+-        bytes: u64,
+-        imported: bool,
+-        class: Option<MemoryClass>,
+-        kind: OverCopyKind,
+-    ) {
++    /// [`Metrics::over_copy_bytes_imported`], split by memory class and copy direction.
 +    #[cfg(test)]
-     pub(crate) fn over_copied(&self, bytes: u64, imported: bool, kind: OverCopyKind) {
-+        self.over_copied_directed(bytes, imported, true, kind);
++    pub(crate) fn over_copied(&self, bytes: u64, imported: bool, class: Option<MemoryClass>, kind: OverCopyKind) {
++        self.over_copied_directed(bytes, imported, true, class, kind);
 +    }
 +
 +    /// Count the copy and its direction after recording it.
-+    pub(crate) fn over_copied_directed(&self, bytes: u64, imported: bool, into: bool, kind: OverCopyKind) {
++    pub(crate) fn over_copied_directed(&self, bytes: u64, imported: bool, into: bool, class: Option<MemoryClass>, kind: OverCopyKind) {
          let a = &self.atomics;
          a.over_copies.fetch_add(1, Relaxed);
          a.over_copy_bytes.fetch_add(bytes, Relaxed);
-@@ -1396,6 +1409,11 @@ impl Counters {
+@@ -1603,6 +1606,11 @@ impl Counters {
          if imported {
              a.over_copies_imported.fetch_add(1, Relaxed);
              a.over_copy_bytes_imported.fetch_add(bytes, Relaxed);
@@ -54,9 +67,9 @@ index 9109e37d6..085572358 100644
 +                traffic.fetch_add(bytes, Relaxed);
 +            }
          }
-         let [copies, copy_bytes] = &a.over_by_cause[kind.cause as usize];
-         copies.fetch_add(1, Relaxed);
-@@ -1421,6 +1439,53 @@ impl Counters {
+         if let Some(class) = class {
+             let class_bytes = match class {
+@@ -1635,6 +1643,53 @@ impl Counters {
          kinds.get(from..).unwrap_or_default().to_vec()
      }
  
@@ -111,10 +124,10 @@ index 9109e37d6..085572358 100644
      /// ([`Metrics::attachment_read_copies`], [`Metrics::attachment_read_copy_bytes`]), which
      /// count in [`Metrics::bytes_copied`] too.
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 0d1bdc84e..54d7800ec 100644
+index d2ce178cdf7a9be4c23d2122d91e55b39f98a8cd..24c2d17f69c93697bdf42c4f0bc7b0e3ada7f38a 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -1972,6 +1972,18 @@ pub(crate) unsafe fn allocate(
+@@ -1990,6 +1990,18 @@ pub(crate) unsafe fn allocate(
      max: u32,
      info: &vk::MemoryAllocateInfo<'_>,
      site: Option<Site>,
@@ -133,7 +146,7 @@ index 0d1bdc84e..54d7800ec 100644
  ) -> Result<vk::DeviceMemory, Error> {
      if !counters.rise_below(Gauge::Blocks, u64::from(max)) {
          return Err(Error::Limit(Limit::MemoryAllocations { max }));
-@@ -1984,8 +1996,13 @@ pub(crate) unsafe fn allocate(
+@@ -2002,8 +2014,13 @@ pub(crate) unsafe fn allocate(
      });
      let maker = on_maker();
      counters.allocation_time(nanos, maker);
@@ -149,7 +162,7 @@ index 0d1bdc84e..54d7800ec 100644
      }
      allocated.map_err(|result| {
          counters.fall(Gauge::Blocks);
-@@ -2191,7 +2208,9 @@ pub(crate) unsafe fn import(
+@@ -2209,7 +2226,9 @@ pub(crate) unsafe fn import(
          })
      })?;
      // SAFETY: the caller's.
@@ -160,7 +173,7 @@ index 0d1bdc84e..54d7800ec 100644
      {
          Ok(memory) => memory,
          Err(error) => {
-@@ -2295,12 +2314,13 @@ pub(crate) unsafe fn import_chunk(
+@@ -2313,12 +2332,13 @@ pub(crate) unsafe fn import_chunk(
  ) -> Result<vk::DeviceMemory, Error> {
      // SAFETY: the caller's.
      let memory = unsafe {
@@ -176,23 +189,23 @@ index 0d1bdc84e..54d7800ec 100644
      }?;
      core.counters.imported(info.allocation_size);
 diff --git a/crates/metal2vulkan-runtime/src/over.rs b/crates/metal2vulkan-runtime/src/over.rs
-index fdd26d61b..07edd96e8 100644
+index b60a55b65da992f7a0fe788c24096b6314e9afc4..85e853582ba2e4240ae37f999ad53d8d10f4b314 100644
 --- a/crates/metal2vulkan-runtime/src/over.rs
 +++ b/crates/metal2vulkan-runtime/src/over.rs
-@@ -512,7 +512,7 @@ pub(crate) unsafe fn record_side(
+@@ -524,7 +524,7 @@ pub(crate) unsafe fn record_side(
                      copy_out::regions(&copy.unit, copy.region).as_slice(),
                  ),
              }
--            counters.over_copied(copy.bytes, copy.imported, copy.kind);
-+            counters.over_copied_directed(copy.bytes, copy.imported, into, copy.kind);
+-            counters.over_copied(copy.bytes, copy.imported, copy.class, copy.kind);
++            counters.over_copied_directed(copy.bytes, copy.imported, into, copy.class, copy.kind);
          }
          device.cmd_pipeline_barrier2(
              command,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index f4c584b60..190981f64 100644
+index aba74433bae1612030a663a4685ba7ddd12233cb..5a31af4cb8de0a9397dd9c97b26533fd96b5f5a2 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -734,6 +734,7 @@ pub struct RenderCommandEncoder {
+@@ -752,6 +752,7 @@ pub struct RenderCommandEncoder {
      /// The push bytes are those of the bound pipeline state and resources, and of the images the
      /// pass moved and the shadows the last draw read: the next draw pushes them as they are.
      push_filled: bool,
@@ -200,7 +213,7 @@ index f4c584b60..190981f64 100644
  }
  
  impl CommandBuffer {
-@@ -810,6 +811,7 @@ impl CommandBuffer {
+@@ -828,6 +829,7 @@ impl CommandBuffer {
                      push: Vec::new(),
                      blocks: [Vec::new(), Vec::new()],
                      push_filled: false,
@@ -208,7 +221,7 @@ index f4c584b60..190981f64 100644
                      pass,
                  })
              }
-@@ -2461,10 +2463,14 @@ impl RenderCommandEncoder {
+@@ -2535,10 +2537,14 @@ impl RenderCommandEncoder {
                  shadowed.held.clear();
              }
          }
@@ -223,7 +236,7 @@ index f4c584b60..190981f64 100644
          if !self.facts.held {
              // A buffer argument bound to nothing reads the nil buffer (`Ring::nil`), and a checked
              // load outside its buffer the zero range (`Ring::zero`). An execution's commands bind
-@@ -2834,6 +2840,13 @@ impl RenderCommandEncoder {
+@@ -2959,6 +2965,13 @@ impl RenderCommandEncoder {
          if self.facts.levels {
              building.count(Metric::LevelFieldCommands);
          }
@@ -237,7 +250,7 @@ index f4c584b60..190981f64 100644
          Ok(())
      }
  
-@@ -3567,6 +3580,9 @@ impl RenderCommandEncoder {
+@@ -3663,6 +3676,9 @@ impl RenderCommandEncoder {
              return;
          };
          let core = &*self.core;
@@ -247,15 +260,3 @@ index f4c584b60..190981f64 100644
          let later = [memory_barrier(Reach::Commands)];
          let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
          let moved = &self.moved;
-diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 39d866106..fc99334f4 100644
---- a/crates/metal2vulkan/tests/api_signatures.tsv
-+++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -5971,6 +5971,7 @@ method	metal2vulkan-runtime::ComputePipelineState::thread_execution_width	pub fn
- method	metal2vulkan-runtime::Counters::gauges	pub fn gauges(&self) -> Gauges
- method	metal2vulkan-runtime::Counters::metrics	pub fn metrics(&self) -> Metrics
- method	metal2vulkan-runtime::Counters::over_copy_kinds	pub fn over_copy_kinds(&self, from: usize) -> Vec<OverCopyKind>
-+method	metal2vulkan-runtime::Counters::phase1_snapshot	pub fn phase1_snapshot(&self) -> Option<[u64; 63]>
- method	metal2vulkan-runtime::Counters::variant_makes	pub fn variant_makes(&self, from: u64) -> Vec<VariantMake>
- method	metal2vulkan-runtime::DepthStencilState::descriptor	pub fn descriptor(&self) -> &DepthStencilDescriptor
- method	metal2vulkan-runtime::DepthStencilState::precision_note	pub fn precision_note(&self) -> Option<PrecisionNote>

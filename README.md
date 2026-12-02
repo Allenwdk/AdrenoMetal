@@ -4,7 +4,7 @@ Metal frontend through `UniXNU/metal2vulkan` and Turnip.
 
 ## Translator and runtime
 
-This repository targets the `UniXNU/metal2vulkan` fork (`development` branch, pinned in `UniXNU/scripts/data/gpu-metal-vulkan-inputs.json` at `87a869f7fc4b73265d4812c40d8cccb6a83c7b17`, based on upstream `steelbrain/metal2vulkan` `0c9db4976504d3eba5898506098e7ec00b7418dc`).
+This repository targets the `UniXNU/metal2vulkan` fork (`development` branch, pinned in `UniXNU/scripts/data/gpu-metal-vulkan-inputs.json` at `28b527f39` (local merge retaining `87a869f7`), based on upstream `steelbrain/metal2vulkan` `89fb4207967f7a354d3ae96b9d5f09d3ba852ad4`).
 
 The five UniXNU runtime and translator changes are maintained directly in `UniXNU/metal2vulkan` rather than as carried files under `bridge/patches/`:
 
@@ -13,6 +13,25 @@ The five UniXNU runtime and translator changes are maintained directly in `UniXN
 - Read-only host-memory buffer imports.
 - Zero-copy in-place linear textures (with `VK_EXT_attachment_feedback_loop_layout`) over imported host memory.
 - Entry-return floor tail guard across translator shader stages.
+
+The consumer series is replayed exactly over the integration pin. Patch 0089
+keeps only the extended-header boundary check and its regressions; upstream owns
+the legacy format 2.2 parser. Patch 0097 integrates the new stencil bit draws with
+the command-buffer state cache, preserves the new barrier categories, and updates
+consumer diagnostics, public signatures and submission fixtures. The effective
+semantics version is 2310; artifact format 599 and runtime version 2551 follow
+upstream. Runtime build identity separates the rebuilt cache from older packages.
+
+## Render worker scheduling
+
+The render server installs user-interactive host QoS on its runtime workers before
+opening the device returns. Submission, completion, pool allocation and retirement
+therefore run in the compositor's scheduling class. Other clients retain the host
+default. The C bridge offers `nmb_device_open_with_worker_start` for a process-lifetime,
+thread-safe callback; ordinary `nmb_device_open` preserves its existing behavior.
+The callback runs once per device worker, before ready notification and first work.
+Compiler and cache helper threads retain their own scheduling policy. The Darwin
+fence watcher inherits the requesting completion thread's QoS and relative priority.
 
 ## Bridge architecture
 

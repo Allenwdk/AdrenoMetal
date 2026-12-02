@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 33bce43..e8f0e93 100644
+index 0d49327a24db73fc85cc79f59d8a8d1fac51a6d6..42a40bd371593884a90d15a69a30f39cc9e183c0 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -291,6 +291,9 @@ pub(crate) fn want_dynamic_feedback_loop(
+@@ -295,6 +295,9 @@ pub(crate) fn want_dynamic_feedback_loop(
  
  /// The device itself: what the runtime's threads, every block and every object a command buffer
  /// keeps hold.
@@ -12,7 +12,7 @@ index 33bce43..e8f0e93 100644
  pub(crate) struct Core {
      pub(crate) instance: Instance,
      pub(crate) physical: vk::PhysicalDevice,
-@@ -317,6 +320,9 @@ pub(crate) struct Core {
+@@ -326,6 +329,9 @@ pub(crate) struct Core {
      pub(crate) feedback_loop: bool,
      /// Opt-in depth/stencil native feedback comparison; shadows remain the default.
      pub(crate) depth_feedback: bool,
@@ -22,7 +22,7 @@ index 33bce43..e8f0e93 100644
      /// `vkCmdSetAttachmentFeedbackLoopEnableEXT` when `VK_EXT_attachment_feedback_loop_dynamic_state`
      /// is enabled; `None` falls back to static `VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT`.
      pub(crate) feedback_loop_dynamic: Option<CmdSetAttachmentFeedbackLoopEnableEXT>,
-@@ -817,6 +823,15 @@ impl Device {
+@@ -861,6 +867,15 @@ impl Device {
          } else {
              None
          };
@@ -38,7 +38,7 @@ index 33bce43..e8f0e93 100644
          let mut vulkan11 = vk::PhysicalDeviceVulkan11Properties::default();
          let mut vulkan12 = vk::PhysicalDeviceVulkan12Properties::default();
          let mut vulkan13 = vk::PhysicalDeviceVulkan13Properties::default();
-@@ -985,6 +1000,8 @@ impl Device {
+@@ -1035,6 +1050,8 @@ impl Device {
              depth_feedback: capabilities.feedback_loop
                  && std::env::var("NATIVE_METAL_DS_FEEDBACK").as_deref() == Ok("1"),
              feedback_loop_dynamic,
@@ -47,7 +47,7 @@ index 33bce43..e8f0e93 100644
              fb_inpass,
              fault,
              indirect,
-@@ -1162,6 +1179,11 @@ impl Device {
+@@ -1221,6 +1238,11 @@ impl Device {
      /// No Metal counterpart: the Vulkan handles, for the consumer's swapchain and presents. The
      /// runtime keeps owning them; the consumer destroys none of them, and destroys whatever it
      /// makes with them before the device is torn down.
@@ -60,10 +60,10 @@ index 33bce43..e8f0e93 100644
          let core = &self.shared.core;
          RawDevice {
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 93fa06e..4697b04 100644
+index 0198fc23c5cdd1b889df6519ef87d6107159442a..61de20ff9153a31a5e8d64c0669e716ecb0a416b 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -694,6 +694,7 @@ pub(crate) struct Pass {
+@@ -698,6 +698,7 @@ pub(crate) struct Pass {
      /// Whether any attachment resolves: a pass that resolves nothing walks no resolve as its
      /// encoder begins and ends ([`Pass::resolves`]).
      pub(crate) resolving: bool,
@@ -71,7 +71,7 @@ index 93fa06e..4697b04 100644
  }
  
  #[cfg(test)]
-@@ -716,6 +717,7 @@ impl Pass {
+@@ -720,6 +721,7 @@ impl Pass {
              samples: vk::SampleCountFlags::empty(),
              layers: 1,
              resolving: false,
@@ -79,7 +79,7 @@ index 93fa06e..4697b04 100644
          }
      }
  
-@@ -724,7 +726,7 @@ impl Pass {
+@@ -728,7 +730,7 @@ impl Pass {
      pub(crate) fn targets(&self) -> impl Iterator<Item = &Target> {
          #[cfg(test)]
          TARGET_WALKS.with(|walks| walks.set(walks.get() + 1));
@@ -88,7 +88,7 @@ index 93fa06e..4697b04 100644
          (self.colors.iter().flatten())
              .chain(&self.depth)
              .chain(stencil)
-@@ -798,7 +800,7 @@ impl Pass {
+@@ -802,7 +804,7 @@ impl Pass {
          // resolve is a view of one level and the pass's layers of its image, at most the device's
          // `maxFramebufferLayers` (`Pass::check`), and a depth and a stencil attachment both set are
          // one view.
@@ -97,7 +97,7 @@ index 93fa06e..4697b04 100644
      }
  
      pub(crate) unsafe fn begin_timed(
-@@ -1040,7 +1042,7 @@ impl Pass {
+@@ -1041,7 +1043,7 @@ impl Pass {
                  // attachment view for both aspects (VkRenderingInfo 06085).
                  stencil.attachment.view=depth.attachment.view;
              }
@@ -106,7 +106,7 @@ index 93fa06e..4697b04 100644
                  return Err(gap(RenderPassKind::DepthStencilViews));
              }
              // One view's two aspects resolve as the device pairs them
-@@ -1069,6 +1071,7 @@ impl Pass {
+@@ -1070,6 +1072,7 @@ impl Pass {
              samples: vk::SampleCountFlags::empty(),
              layers,
              resolving: any_resolve,
@@ -114,7 +114,7 @@ index 93fa06e..4697b04 100644
          };
          let colors = pass.colors.iter().flatten();
          let resolves = (any_resolve.then(|| colors.clone()).into_iter().flatten())
-@@ -1127,6 +1130,22 @@ impl Pass {
+@@ -1128,6 +1131,22 @@ impl Pass {
              pass.area[axis] = area;
              pass.reach[axis] = area.next_multiple_of(REACH).min(level[axis]);
          }
@@ -138,10 +138,10 @@ index 93fa06e..4697b04 100644
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 0958140..475cb17 100644
+index 0fea73c1b8dcab18447e6de2e9a973e294dddc04..4c8693e75ad25cf0ecaa62e50e76c5ae1986e19a 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1632,7 +1632,7 @@ fn begin_inner(
+@@ -1650,7 +1650,7 @@ fn begin_inner(
      };
      // OPT-PF Part A fast path: reuse E1's open `vkCmdBeginRendering` when strictly compatible.
      if building.deferred_rendering.is_some() {
@@ -150,7 +150,7 @@ index 0958140..475cb17 100644
          let next_spec = pf_pass_spec(&pass, &[None; 10]);
          let can_fuse = {
              let prev_spec = building
-@@ -5064,7 +5064,7 @@ impl RenderCommandEncoder {
+@@ -5200,7 +5200,7 @@ impl RenderCommandEncoder {
          }
          obs_fusible |= self.pf_obs_fusible;
          let dontcare_mask = compute_dontcare_mask(&self.pass, &self.obs_store_overrides);

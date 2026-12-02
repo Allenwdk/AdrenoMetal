@@ -1,5 +1,5 @@
 diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
-index 780110d8a..75aceaab0 100644
+index 3aa695905a796af4bc7eefb3af6e0431dd7a523f..804ccee8243ccdc3c665f37d3cda7f6372fc5309 100644
 --- a/crates/metal2vulkan-runtime/src/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/blit.rs
 @@ -138,6 +138,7 @@ impl CommandBuffer {
@@ -11,10 +11,10 @@ index 780110d8a..75aceaab0 100644
          Ok(BlitCommandEncoder {
              command_buffer: self.clone(),
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 93a9b4438..1f7ad1f14 100644
+index 690e037cf05b6b2f527ba9c58a6059d68addd656..53f9db45cdc70e23e7c16b5ca8422b698881a80d 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -236,6 +236,10 @@ pub(crate) struct Building {
+@@ -277,6 +277,10 @@ pub(crate) struct Building {
      /// What its commands did to the heap placements with links they touched (`crate::alias`),
      /// from the first such touch.
      marks: Option<Box<Marks>>,
@@ -25,10 +25,10 @@ index 93a9b4438..1f7ad1f14 100644
  }
  
  /// The push constant bytes a command buffer holds, from offset 0, as its pushes left them.
-@@ -401,6 +405,11 @@ impl CommandBuffer {
-     /// A new command buffer of `queue`, which counted it live, keeping its objects in `kept`,
+@@ -457,6 +461,11 @@ impl CommandBuffer {
      /// empty, the lists of a retired one where the queue had them.
      pub(crate) fn new(queue: Arc<QueueInner>, device: Device, kept: Objects) -> CommandBuffer {
+         let coherence = (device.core().coherence.as_ref()).map(coherence::Coherence::recording);
 +        let cb_seq = if device.core().counters.phase1 {
 +            device.core().counters.next_cb_seq()
 +        } else {
@@ -37,7 +37,7 @@ index 93a9b4438..1f7ad1f14 100644
          CommandBuffer {
              inner: Arc::new(CbInner {
                  queue,
-@@ -441,6 +450,10 @@ impl CommandBuffer {
+@@ -500,6 +509,10 @@ impl CommandBuffer {
                          tally: Tally::default(),
                          presents: Vec::new(),
                          marks: None,
@@ -48,7 +48,7 @@ index 93a9b4438..1f7ad1f14 100644
                      }),
                      ended: None,
                      times: Times::default(),
-@@ -456,6 +469,16 @@ impl CommandBuffer {
+@@ -516,6 +529,16 @@ impl CommandBuffer {
          lock(&self.inner.state)
      }
  
@@ -65,7 +65,7 @@ index 93a9b4438..1f7ad1f14 100644
      /// Delay scheduling until the final native display write has reached the driver.
      /// The consumer presents outside Vulkan and captures the driver's submitted fence
      /// from its scheduled handler or after `wait_until_scheduled` returns.
-@@ -1063,7 +1086,14 @@ impl Building {
+@@ -1175,7 +1198,14 @@ impl Building {
      /// Starts a new segment after the last one. A segment that signals passes its Direct3D 11
      /// planes on: one kept after the signal is kept for the command that splits
      /// ([`keep_texture`](Self::keep_texture)).
@@ -81,25 +81,29 @@ index 93a9b4438..1f7ad1f14 100644
          let last = self.last();
          let mut next = Segment::default();
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 085572358..b7ce764db 100644
+index 8a56d3d0f611c2dfc5204645051b76e1cd0712a3..6c9f53e40e659bf2468f10187e5823de6cbfbae2 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
 @@ -6,7 +6,7 @@
  use crate::pipeline::DispatchVariant;
- use crate::{PixelFormat, TextureUsage};
+ use crate::{MemoryClass, PixelFormat, TextureUsage};
  use std::collections::VecDeque;
 -use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 +use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
  use std::sync::{Arc, Mutex, PoisonError};
  
  /// The most threads a device runs at once: its reaper, block-maker, submit and completion
-@@ -647,9 +647,107 @@ pub struct OverCopyKind {
+@@ -712,6 +712,8 @@ pub struct OverCopyKind {
  #[derive(Clone)]
  pub struct Counters {
      pub(crate) phase1: bool,
 +    pub(crate) pid: u32,
 +    pub(crate) proc_role: u32,
      atomics: Arc<Atomics>,
+ }
+ 
+@@ -742,6 +744,102 @@ pub(crate) mod event_step {
+     pub(crate) const WAKE: usize = 4;
  }
  
 +/// Cross-layer correlation tag passed synchronously to Turnip around `vkCmdEndRendering`.
@@ -201,7 +205,7 @@ index 085572358..b7ce764db 100644
  #[derive(Default)]
  struct Atomics {
      /// [`Gauges::threads`]: each slot a running thread's id, 0 where none holds it.
-@@ -763,6 +861,14 @@ struct Atomics {
+@@ -875,6 +973,14 @@ struct Atomics {
      draw_feedback_kinds: [AtomicU64; 5],
      encoder_feedback: [AtomicU64; 4],
      consumer_alloc_by_bucket: [[AtomicU64; 2]; 3],
@@ -216,7 +220,7 @@ index 085572358..b7ce764db 100644
      /// The first [`OVER_COPY_KINDS`] kinds copied, in that order ([`Counters::over_copy_kinds`]).
      over_kinds: Mutex<Vec<OverCopyKind>>,
      over_copies_unkept_kind: AtomicU64,
-@@ -901,8 +1007,23 @@ struct Atomics {
+@@ -1035,8 +1141,23 @@ struct Atomics {
  impl Counters {
      /// Counters at zero, for a new device.
      pub(crate) fn new() -> Counters {
@@ -241,7 +245,7 @@ index 085572358..b7ce764db 100644
              atomics: Arc::default(),
          }
      }
-@@ -1486,6 +1607,121 @@ impl Counters {
+@@ -1690,6 +1811,121 @@ impl Counters {
          Some(words)
      }
  
@@ -363,7 +367,7 @@ index 085572358..b7ce764db 100644
      /// `copies` more copies of attachments' images into their shadows, of `bytes`
      /// ([`Metrics::attachment_read_copies`], [`Metrics::attachment_read_copy_bytes`]), which
      /// count in [`Metrics::bytes_copied`] too.
-@@ -3419,3 +3655,62 @@ pub struct Gauges {
+@@ -3906,3 +4142,62 @@ pub struct Gauges {
      /// the device is dropped.
      pub preprocess_idle_bytes: u64,
  }
@@ -427,10 +431,10 @@ index 085572358..b7ce764db 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index c9ede4559..ee01d2ed5 100644
+index 7ca037f886e95a766aebfa94c402257e32038f66..dc5c696c138c808b4e0e02141f638ec500759f08 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -460,6 +460,7 @@ impl CommandBuffer {
+@@ -469,6 +469,7 @@ impl CommandBuffer {
          dispatch_type: DispatchType,
      ) -> Result<ComputeCommandEncoder, Error> {
          let mut building = self.open_encoder()?;
@@ -438,7 +442,7 @@ index c9ede4559..ee01d2ed5 100644
          // SAFETY: the encoder holds `building`, whose device handle keeps the core, until it ends;
          // nothing uses the borrow after that.
          let core = unsafe { Uncounted::of(building.device.core()) };
-@@ -2010,6 +2011,9 @@ impl Building {
+@@ -2266,6 +2267,9 @@ impl Building {
                  }
              }
          }
@@ -449,10 +453,10 @@ index c9ede4559..ee01d2ed5 100644
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/over.rs b/crates/metal2vulkan-runtime/src/over.rs
-index 07edd96e8..3acf869ab 100644
+index 85e853582ba2e4240ae37f999ad53d8d10f4b314..c357be1d0493a515fdca894232e0ab3156102dc6 100644
 --- a/crates/metal2vulkan-runtime/src/over.rs
 +++ b/crates/metal2vulkan-runtime/src/over.rs
-@@ -71,7 +71,7 @@ pub(crate) struct Span {
+@@ -73,7 +73,7 @@ pub(crate) struct Span {
  
  impl Span {
      /// Whether the two hold a byte in common.
@@ -462,10 +466,10 @@ index 07edd96e8..3acf869ab 100644
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 427248a2e..b29ed6dda 100644
+index dd1d1c88cea1a7ff4bb344eb110da00f9b634e45..e0d2bd858906a35c23ebb13c37a00635b4a118a1 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -522,6 +522,8 @@ pub(crate) struct Target {
+@@ -526,6 +526,8 @@ pub(crate) struct Target {
      pub(crate) layout: vk::ImageLayout,
      load: vk::AttachmentLoadOp,
      store: vk::AttachmentStoreOp,
@@ -474,7 +478,7 @@ index 427248a2e..b29ed6dda 100644
      clear: vk::ClearValue,
      /// Where its store action resolves, its resolve, boxed: a pass that resolves nothing moves
      /// no resolve's room.
-@@ -582,6 +584,52 @@ impl Target {
+@@ -586,6 +588,52 @@ impl Target {
      pub(crate) fn range(&self) -> vk::ImageSubresourceRange {
          range(&self.attachment)
      }
@@ -527,7 +531,7 @@ index 427248a2e..b29ed6dda 100644
  }
  
  /// The barrier that moves `range` of `image` from `old` to `new`, after every earlier command and
-@@ -1166,12 +1214,12 @@ fn resolve(
+@@ -1165,12 +1213,12 @@ fn resolve(
  fn target(
      texture: &Texture,
      attachment: Attachment,
@@ -543,7 +547,7 @@ index 427248a2e..b29ed6dda 100644
      let layout = match attachment.home {
          vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => vk::ImageLayout::ATTACHMENT_OPTIMAL,
          home => home,
-@@ -1182,6 +1230,8 @@ fn target(
+@@ -1181,6 +1229,8 @@ fn target(
          layout,
          load,
          store,
@@ -553,10 +557,10 @@ index 427248a2e..b29ed6dda 100644
          resolve,
      })
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 190981f64..d9b98c3cd 100644
+index 5a31af4cb8de0a9397dd9c97b26533fd96b5f5a2..27335fe0958fc0ac05d86af18772bf81f722d41b 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -735,6 +735,17 @@ pub struct RenderCommandEncoder {
+@@ -753,6 +753,17 @@ pub struct RenderCommandEncoder {
      /// pass moved and the shadows the last draw read: the next draw pushes them as they are.
      push_filled: bool,
      obs_encoder_kinds: u8,
@@ -574,7 +578,7 @@ index 190981f64..d9b98c3cd 100644
  }
  
  impl CommandBuffer {
-@@ -763,6 +774,12 @@ impl CommandBuffer {
+@@ -781,6 +792,12 @@ impl CommandBuffer {
          match begin(&mut building, &core, descriptor) {
              Ok((pass, command, visibility)) => {
                  let [width, height] = pass.area;
@@ -587,7 +591,7 @@ index 190981f64..d9b98c3cd 100644
                  Ok(RenderCommandEncoder {
                      command_buffer: self.clone(),
                      core,
-@@ -812,6 +829,17 @@ impl CommandBuffer {
+@@ -830,6 +847,17 @@ impl CommandBuffer {
                      blocks: [Vec::new(), Vec::new()],
                      push_filled: false,
                      obs_encoder_kinds: 0,
@@ -605,7 +609,7 @@ index 190981f64..d9b98c3cd 100644
                      pass,
                  })
              }
-@@ -1511,6 +1539,9 @@ impl RenderCommandEncoder {
+@@ -1561,6 +1589,9 @@ impl RenderCommandEncoder {
          mode: VisibilityResultMode,
          offset: u64,
      ) -> Result<(), Error> {
@@ -615,7 +619,7 @@ index 190981f64..d9b98c3cd 100644
          if mode == VisibilityResultMode::Disabled {
              // SAFETY: the command buffer is inside the pass's rendering and keeps the query's pool
              // until it retires.
-@@ -1690,7 +1721,11 @@ impl RenderCommandEncoder {
+@@ -1744,7 +1775,11 @@ impl RenderCommandEncoder {
          action: StoreAction,
          index: usize,
      ) -> Result<(), Error> {
@@ -628,7 +632,7 @@ index 190981f64..d9b98c3cd 100644
      }
  
      /// `setDepthStoreAction:`: the store action of the depth attachment, as
-@@ -1698,7 +1733,9 @@ impl RenderCommandEncoder {
+@@ -1752,7 +1787,9 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_depth_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
@@ -639,7 +643,7 @@ index 190981f64..d9b98c3cd 100644
      }
  
      /// `setStencilStoreAction:`: the store action of the stencil attachment, as
-@@ -1706,7 +1743,9 @@ impl RenderCommandEncoder {
+@@ -1760,7 +1797,9 @@ impl RenderCommandEncoder {
      ///
      /// Err: as [`set_color_store_action`](Self::set_color_store_action).
      pub fn set_stencil_store_action(&mut self, action: StoreAction) -> Result<(), Error> {
@@ -650,7 +654,7 @@ index 190981f64..d9b98c3cd 100644
      }
  
      /// `memoryBarrierWithScope:afterStages:beforeStages:` and
-@@ -2465,6 +2504,36 @@ impl RenderCommandEncoder {
+@@ -2539,6 +2578,36 @@ impl RenderCommandEncoder {
          }
          let obs_declared = !draws.fetched.is_empty();
          let obs_indirect = draws.reads_unbound || draws.writes_unbound;
@@ -687,7 +691,7 @@ index 190981f64..d9b98c3cd 100644
          let reads = match self.facts.attachments {
              true => Some(self.attachment_reads(draws)?),
              false => None,
-@@ -2846,6 +2915,25 @@ impl RenderCommandEncoder {
+@@ -2971,6 +3040,25 @@ impl RenderCommandEncoder {
              let plain = !feedback && !unknown;
              self.core.counters.feedback_draw([plain, obs_declared, obs_reads_loop, obs_reads_shadow, unknown]);
              self.obs_encoder_kinds |= if unknown { 4 } else if feedback { 2 } else { 1 };
@@ -713,7 +717,7 @@ index 190981f64..d9b98c3cd 100644
          }
          Ok(())
      }
-@@ -3556,9 +3644,34 @@ impl RenderCommandEncoder {
+@@ -3651,10 +3739,35 @@ impl RenderCommandEncoder {
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
          let core = &*self.core;
@@ -737,6 +741,7 @@ index 190981f64..d9b98c3cd 100644
          // SAFETY: the command buffer is inside the pass's rendering, which nothing else records
          // into while the encoder holds it.
          unsafe { core.device.cmd_end_rendering(self.command) };
+         building.count(Metric::RenderingInterrupts);
 +        if core.counters.phase1 {
 +            core.counters.call_turnip_pass_tag(None);
 +            core.counters.note_rendering_interrupt();
@@ -748,7 +753,7 @@ index 190981f64..d9b98c3cd 100644
          let recorded = record(building, core);
          // SAFETY: the command buffer records outside any rendering and keeps each attachment's
          // texture until it retires; each attachment stays in the layout the pass renders it in,
-@@ -3580,8 +3693,54 @@ impl RenderCommandEncoder {
+@@ -3676,8 +3789,54 @@ impl RenderCommandEncoder {
              return;
          };
          let core = &*self.core;
@@ -803,7 +808,7 @@ index 190981f64..d9b98c3cd 100644
          }
          let later = [memory_barrier(Reach::Commands)];
          let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
-@@ -3603,12 +3762,35 @@ impl RenderCommandEncoder {
+@@ -3699,12 +3858,35 @@ impl RenderCommandEncoder {
              );
          }
          let device = &core.device;
@@ -840,10 +845,10 @@ index 190981f64..d9b98c3cd 100644
          if self.pass.resolving {
              for _ in self.pass.resolves() {
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index f581ccdff..2cdaeb6ab 100644
+index 58baad9e09cf5fee86a1648106209b90ad824743..c2518f5d673557394faae7a389c50e3e9b412889 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -2725,8 +2725,15 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+@@ -2900,8 +2900,15 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
              // the one wait, a sparse bind's, is on a signal submitted earlier, and every signal
              // raises its semaphore;
              // the queue is held.
@@ -860,10 +865,10 @@ index f581ccdff..2cdaeb6ab 100644
              core.counters.submit_call(nanos);
              if call.met_free() {
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index f0f2cf02a..91f65631b 100644
+index b36d3a301e6a6da4c18b2cb3846d435b6f60f0fa..45e1cff4e2b0ced5ac0fb041bce71746d19c5f0e 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -5829,6 +5829,33 @@ pub(crate) trait TextureObject {
+@@ -6093,6 +6093,33 @@ pub(crate) trait TextureObject {
              .subresource_range(whole(image.aspects))
      }
  
@@ -897,26 +902,3 @@ index f0f2cf02a..91f65631b 100644
      /// Its id as bytes, which a pass's attachments and the copies over buffers name it by: a
      /// texture over a buffer in place's is the buffer's, as the two are the same bytes and a use
      /// of either is a use of both.
-diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index fc99334f4..e8bd94e0d 100644
---- a/crates/metal2vulkan/tests/api_signatures.tsv
-+++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -5922,6 +5922,7 @@ method	metal2vulkan-runtime::CommandBuffer::kernel_end_time	pub fn kernel_end_ti
- method	metal2vulkan-runtime::CommandBuffer::kernel_start_time	pub fn kernel_start_time(&self) -> u64
- method	metal2vulkan-runtime::CommandBuffer::present_drawable	pub unsafe fn present_drawable(&self, drawable: &Texture, ready: vk::Semaphore) -> Result<(), Error>
- method	metal2vulkan-runtime::CommandBuffer::render_command_encoder	pub fn render_command_encoder(&self, descriptor: &RenderPassDescriptor) -> Result<RenderCommandEncoder, Error>
-+method	metal2vulkan-runtime::CommandBuffer::set_obs5_context	pub fn set_obs5_context(&self, scene_id: u32, frame_id: u32)
- method	metal2vulkan-runtime::CommandBuffer::status	pub fn status(&self) -> CommandBufferStatus
- method	metal2vulkan-runtime::CommandBuffer::wait_until_completed	pub fn wait_until_completed(&self) -> Result<(), Error>
- method	metal2vulkan-runtime::CommandBuffer::wait_until_scheduled	pub fn wait_until_scheduled(&self) -> Result<(), Error>
-@@ -5971,7 +5972,10 @@ method	metal2vulkan-runtime::ComputePipelineState::thread_execution_width	pub fn
- method	metal2vulkan-runtime::Counters::gauges	pub fn gauges(&self) -> Gauges
- method	metal2vulkan-runtime::Counters::metrics	pub fn metrics(&self) -> Metrics
- method	metal2vulkan-runtime::Counters::over_copy_kinds	pub fn over_copy_kinds(&self, from: usize) -> Vec<OverCopyKind>
-+method	metal2vulkan-runtime::Counters::phase1_pf_snapshot	pub fn phase1_pf_snapshot(&self) -> Option<[u64; 12]>
-+method	metal2vulkan-runtime::Counters::phase1_runtime_extras	pub fn phase1_runtime_extras(&self) -> [u64; 2]
- method	metal2vulkan-runtime::Counters::phase1_snapshot	pub fn phase1_snapshot(&self) -> Option<[u64; 63]>
-+method	metal2vulkan-runtime::Counters::set_phase1_turnip_hooks	pub unsafe fn set_phase1_turnip_hooks(&self, set_pass_tag: Option<unsafe extern "C" fn(*const std::ffi::c_void)>, set_submit_seq: Option<unsafe extern "C" fn(u64)>)
- method	metal2vulkan-runtime::Counters::variant_makes	pub fn variant_makes(&self, from: u64) -> Vec<VariantMake>
- method	metal2vulkan-runtime::DepthStencilState::descriptor	pub fn descriptor(&self) -> &DepthStencilDescriptor
- method	metal2vulkan-runtime::DepthStencilState::precision_note	pub fn precision_note(&self) -> Option<PrecisionNote>

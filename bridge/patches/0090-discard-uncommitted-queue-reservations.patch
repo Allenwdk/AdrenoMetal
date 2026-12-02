@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index b443091..2e438df 100644
+index 77474edc3ad634b0ae87f82242f31a1599fd869d..074981799284677b43d7ff2043dc82baa341b09d 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -702,6 +702,34 @@ impl CommandBuffer {
+@@ -767,6 +767,34 @@ impl CommandBuffer {
          Ok(())
      }
  
@@ -38,10 +38,10 @@ index b443091..2e438df 100644
      /// submission follows the device's commit order, and whatever is ready goes in one
      /// `vkQueueSubmit2`. A commit after a loss ends at once with
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 2abb56b..91f9a3a 100644
+index 42f846ad03d3c5e3fd70e63ef1ff39d27a37ff6c..5b8ef232f4df29557fd859e9fcc63d35a2df14e5 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -1647,6 +1647,18 @@ impl WorkState {
+@@ -1698,6 +1698,18 @@ impl WorkState {
          self.push(cb);
      }
  
@@ -61,10 +61,10 @@ index 2abb56b..91f9a3a 100644
      /// end. With `error` (it ended while enqueued, and its place went), at its queue's end, to
      /// retire with that error behind the work held or in flight before it.
 diff --git a/crates/metal2vulkan-runtime/src/tests/command.rs b/crates/metal2vulkan-runtime/src/tests/command.rs
-index 59533f2..84358e7 100644
+index 806c957adc906cf666389e14c3f42f9408566414..e5fcd97e74347183aaf7eb07e1c1deb863ee664e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/command.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/command.rs
-@@ -427,6 +427,42 @@ pub(crate) mod on_device {
+@@ -573,6 +573,42 @@ pub(crate) mod on_device {
      /// handlers on the submit thread, its completed handlers on the completion thread), and runs
      /// its commands; a queue keeps enqueue order and bounds its command buffers;
      /// Metal's refusals.

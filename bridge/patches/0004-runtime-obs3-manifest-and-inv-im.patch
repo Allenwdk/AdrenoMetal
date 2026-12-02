@@ -1,9 +1,9 @@
 diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
-index 75aceaab0..9a26b6133 100644
+index 804ccee8243ccdc3c665f37d3cda7f6372fc5309..9a22d6611573f1ddcec9c9a639d85a4f9e4543c0 100644
 --- a/crates/metal2vulkan-runtime/src/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/blit.rs
-@@ -249,6 +249,8 @@ impl BlitCommandEncoder {
-             building.wrote_host();
+@@ -255,6 +255,8 @@ impl BlitCommandEncoder {
+             held.wrote(destination.shared_range(held.atom));
          }
          building.overs_after(overs, false);
 +        building.record_manifest_texture(source.object(), Access::Read);
@@ -11,7 +11,7 @@ index 75aceaab0..9a26b6133 100644
          let (read, write) = match copy.shared {
              false => (
                  vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-@@ -485,6 +487,8 @@ impl BlitCommandEncoder {
+@@ -495,6 +497,8 @@ impl BlitCommandEncoder {
          building.overs_before(overs, false)?;
          let command = building.ordered_command()?;
          building.overs_after(overs, false);
@@ -20,7 +20,7 @@ index 75aceaab0..9a26b6133 100644
          // Marked after `ordered_command`, as a copy into a buffer is.
          if destination.is_shared() {
              building.wrote_host();
-@@ -610,6 +614,13 @@ impl BlitCommandEncoder {
+@@ -623,6 +627,13 @@ impl BlitCommandEncoder {
          building.overs_before(overs, false)?;
          let command = building.ordered_command()?;
          building.overs_after(overs, false);
@@ -34,7 +34,7 @@ index 75aceaab0..9a26b6133 100644
          // Marked after `ordered_command`, which may have split the recording at a signal: the
          // mark is the copy's own segment's.
          let host = match into_image {
-@@ -734,6 +745,12 @@ impl BlitCommandEncoder {
+@@ -757,6 +768,12 @@ impl BlitCommandEncoder {
          building.overs_before(overs, false)?;
          let command = building.ordered_command()?;
          building.overs_after(overs, false);
@@ -47,18 +47,18 @@ index 75aceaab0..9a26b6133 100644
          // Marked after `ordered_command`, as a copy into a buffer is.
          if buffer.is_shared() {
              building.wrote_host();
-@@ -896,6 +913,7 @@ impl BlitCommandEncoder {
-             building.wrote_host();
+@@ -925,6 +942,7 @@ impl BlitCommandEncoder {
+             held.wrote(texture.shared_range(held.atom));
          }
          building.overs_after(overs, false);
 +        building.record_manifest_texture(texture.object(), Access::ReadWrite);
          use vk::AccessFlags2 as A;
          use vk::PipelineStageFlags2 as S;
          let (read, write) = (
-@@ -1107,6 +1125,10 @@ impl BlitCommandEncoder {
-             let command = building.ordered_command()?;
-             // Marked after `ordered_command`, as a copy into a Shared buffer is.
-             building.wrote_host();
+@@ -1165,6 +1183,10 @@ impl BlitCommandEncoder {
+                     held.atom,
+                 ));
+             }
 +            building.record_manifest_range(
 +                buffer.object().host_block_import_subrange(0, buffer.length()),
 +                Access::Write,
@@ -66,7 +66,7 @@ index 75aceaab0..9a26b6133 100644
              let earlier = [memory_barrier(Reach::Commands)];
              let written = [written()];
              let device = &core.device;
-@@ -1182,6 +1204,7 @@ impl BlitCommandEncoder {
+@@ -1240,6 +1262,7 @@ impl BlitCommandEncoder {
          building.overs_before(overs, false)?;
          let command = building.release_command()?;
          building.overs_after(overs, false);
@@ -74,7 +74,7 @@ index 75aceaab0..9a26b6133 100644
          let release = [vk::BufferMemoryBarrier2::default()
              .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
              .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-@@ -1250,8 +1273,9 @@ impl BlitCommandEncoder {
+@@ -1308,8 +1331,9 @@ impl BlitCommandEncoder {
              building.overs_before(overs(), false)?;
          }
          let command = building.release_command()?;
@@ -86,10 +86,10 @@ index 75aceaab0..9a26b6133 100644
          let family = surface.family();
          let buffers: Vec<vk::BufferMemoryBarrier2<'static>> = (buffer.iter())
 diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
-index f98dd9116..ceca317f6 100644
+index 1651466c0b036d8a5e39e19e3ccf1e87605d3dc8..aeca047dc89a4621c19585419a7cd8ee9ebb8207 100644
 --- a/crates/metal2vulkan-runtime/src/buffer.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer.rs
-@@ -118,6 +118,32 @@ impl Drop for DeviceCopy {
+@@ -122,6 +122,32 @@ impl Drop for DeviceCopy {
  }
  
  impl BufferInner {
@@ -123,10 +123,10 @@ index f98dd9116..ceca317f6 100644
      pub(crate) fn placement(&self) -> Option<&Arc<Placement>> {
          self.place.as_ref()
 diff --git a/crates/metal2vulkan-runtime/src/capture.rs b/crates/metal2vulkan-runtime/src/capture.rs
-index 85f68cdce..bebf33d26 100644
+index 9cadb849aa384f865379796cd2d0b5f830e65bf1..386ff034c3808cc24109a7bfdaf9a51e9229d053 100644
 --- a/crates/metal2vulkan-runtime/src/capture.rs
 +++ b/crates/metal2vulkan-runtime/src/capture.rs
-@@ -232,6 +232,8 @@ pub(crate) struct CopyIn {
+@@ -233,6 +233,8 @@ pub(crate) struct CopyIn {
      /// Its pair of timestamp queries, its start written first and its end last
      /// ([`times::begin_own`]); None where it runs untimed.
      pub(crate) stamps: Option<times::Pair>,
@@ -135,7 +135,7 @@ index 85f68cdce..bebf33d26 100644
  }
  
  impl CopyIn {
-@@ -291,7 +293,7 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+@@ -308,7 +310,7 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
      // blocks' and the device copies' buffers have transfer usage, each region lies in them, and
      // what takes the copy-in keeps each block and device copy until it retires; each image is in
      // its home layout between commands, and the copy-in holds it.
@@ -144,20 +144,24 @@ index 85f68cdce..bebf33d26 100644
          for modified in named {
              let (from, base) = modified.cpu.memory.range(modified.offset);
              let (to, _) = modified.copy.range(0);
-@@ -308,10 +310,11 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+@@ -325,6 +327,7 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
              true => {
                  record::barrier(device, command, Reach::Commands);
-                 core.counters.count(Metric::Barriers);
+                 core.counters.count(Metric::UploadBarriers);
 +                0
              }
-             false => over::record_side(device, command, &into_copies, true, &core.counters),
+             false => over::record_side(
+                 device,
+@@ -335,7 +338,7 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+                 &core.counters,
+             ),
          }
 -    }
 +    };
      times::end_own(device, command, stamps);
      // SAFETY: the command buffer is recording, and only this thread has it.
      if let Err(result) = unsafe { device.end_command_buffer(command) } {
-@@ -322,12 +325,26 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+@@ -346,12 +349,26 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
              result,
          });
      }
@@ -185,10 +189,10 @@ index 85f68cdce..bebf33d26 100644
  }
  
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 2d96895fc..bf4dd6a1e 100644
+index 0d87a6123915bc60abaf8e33ced09a37cddd1d82..5e042905d1c2ee85ba7ee24e97e4ac32daa79cc1 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -360,6 +360,10 @@ pub(crate) struct Segment {
+@@ -415,6 +415,10 @@ pub(crate) struct Segment {
      /// where it has any: staged, a command buffer of moves leads it where the checks find one
      /// owed.
      pub(crate) aliased: Option<Box<Aliased>>,
@@ -199,19 +203,15 @@ index 2d96895fc..bf4dd6a1e 100644
  }
  
  pub(crate) struct Handlers {
-@@ -1066,9 +1070,10 @@ impl Building {
-                     // SAFETY: the command buffer records outside any render pass and keeps each
-                     // texture, which holds its buffer, until it retires; each image is in its
-                     // home layout between commands.
--                    unsafe {
-+                    let _ = unsafe {
-                         over::record_side(&core.device, command, &back, false, &core.counters)
+@@ -1181,6 +1185,7 @@ impl Building {
+                             &core.counters,
+                         )
                      };
 +                    self.last().manifest.record_over_copies(&back, false);
                      self.host_written |= back.iter().any(|copy| copy.shared);
                  }
                  // Its end barrier pays what is owed and starts the hazard sets again.
-@@ -1539,6 +1544,36 @@ impl Building {
+@@ -1718,6 +1723,36 @@ impl Building {
  
      /// Whether the commands track what they write for textures over a buffer in an image of
      /// their own (`crate::over`): while any lives.
@@ -248,7 +248,7 @@ index 2d96895fc..bf4dd6a1e 100644
      pub(crate) fn copies_over(&self) -> bool {
          self.device.core().copied_overs.load(Ordering::Relaxed) > 0
      }
-@@ -1599,7 +1634,12 @@ impl Building {
+@@ -1778,7 +1813,12 @@ impl Building {
          // SAFETY: the command buffer records outside any render pass and keeps each texture,
          // which holds its buffer, until it retires; each image is in its home layout between
          // commands.
@@ -262,21 +262,19 @@ index 2d96895fc..bf4dd6a1e 100644
          self.host_written |= host;
          Ok(())
      }
-@@ -1619,7 +1659,8 @@ impl Building {
-         // SAFETY: the command buffer records outside any render pass and keeps each image, and
-         // each buffer through its texture or below, until it retires; each image is in its home
-         // layout between commands.
--        unsafe { over::record_side(&core.device, command, &copies, false, &core.counters) };
-+        let _ = unsafe { over::record_side(&core.device, command, &copies, false, &core.counters) };
+@@ -1808,6 +1848,7 @@ impl Building {
+                 &core.counters,
+             )
+         };
 +        self.last().manifest.record_over_copies(&copies, false);
          self.gpu
              .images
              .extend(backs.into_iter().map(|(_, _, image)| image));
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index b7ce764db..430b61af0 100644
+index 6c9f53e40e659bf2468f10187e5823de6cbfbae2..6ae1f118bf0cf79a3507cd09652cde183185e8df 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -869,6 +869,7 @@ struct Atomics {
+@@ -981,6 +981,7 @@ struct Atomics {
      obs5_turnip_submit_seq_fn: AtomicUsize,
      obs5_rendering_interrupts: AtomicU64,
      obs5_address_dispatches: AtomicU64,
@@ -284,7 +282,7 @@ index b7ce764db..430b61af0 100644
      /// The first [`OVER_COPY_KINDS`] kinds copied, in that order ([`Counters::over_copy_kinds`]).
      over_kinds: Mutex<Vec<OverCopyKind>>,
      over_copies_unkept_kind: AtomicU64,
-@@ -1701,6 +1702,51 @@ impl Counters {
+@@ -1905,6 +1906,51 @@ impl Counters {
  
      /// Cumulative `(rendering_interrupts, address_dispatches)` recorded when phase-1 observation
      /// is active (fills fields not yet split in `Metrics` on `UniXNU/metal2vulkan@87a869f7`).
@@ -337,10 +335,10 @@ index b7ce764db..430b61af0 100644
          [
              self.atomics.obs5_rendering_interrupts.load(Relaxed),
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index ee01d2ed5..05ac717b1 100644
+index dc5c696c138c808b4e0e02141f638ec500759f08..87afab118da5c75ff3110fa705c06d8d714c1af9 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -252,6 +252,7 @@ pub struct ComputeCommandEncoder {
+@@ -254,6 +254,7 @@ pub struct ComputeCommandEncoder {
      /// element, or one the device cannot write without a format
      /// ([`TextureObject::storage_gap`]).
      declared_unstored_write: Option<StorageGap>,
@@ -348,7 +346,7 @@ index ee01d2ed5..05ac717b1 100644
      /// The module, workgroup size and `VkPipeline` of the last dispatch, while the state, the
      /// threadgroup memory lengths and the imageblock size are unchanged.
      last: Option<Last>,
-@@ -485,6 +486,7 @@ impl CommandBuffer {
+@@ -494,6 +495,7 @@ impl CommandBuffer {
              declared: Vec::new(),
              declared_shared_write: false,
              declared_unstored_write: None,
@@ -356,7 +354,7 @@ index ee01d2ed5..05ac717b1 100644
              last: None,
              parameters: Parameters::default(),
              wrote: false,
-@@ -832,7 +834,7 @@ impl ComputeCommandEncoder {
+@@ -843,7 +845,7 @@ impl ComputeCommandEncoder {
      ) -> Result<(), Error> {
          let writes = usage.access().is_some_and(Access::writes);
          let building = self.building();
@@ -365,7 +363,7 @@ index ee01d2ed5..05ac717b1 100644
              Resource::Buffer(buffer) => {
                  if !buffer.is_of(building.device.core()) {
                      return Err(Error::Refused(Refusal::OtherDevice));
-@@ -847,6 +849,7 @@ impl ComputeCommandEncoder {
+@@ -858,6 +860,7 @@ impl ComputeCommandEncoder {
                      None,
                      None,
                      Some(buffer.span()),
@@ -373,7 +371,7 @@ index ee01d2ed5..05ac717b1 100644
                      BufferObject::object(buffer).placement().cloned(),
                  )
              }
-@@ -868,6 +871,7 @@ impl ComputeCommandEncoder {
+@@ -879,6 +882,7 @@ impl ComputeCommandEncoder {
                      texture.storage_gap(true, false),
                      Some(lent),
                      None,
@@ -381,7 +379,7 @@ index ee01d2ed5..05ac717b1 100644
                      TextureObject::object(texture).placement().cloned(),
                  )
              }
-@@ -895,7 +899,7 @@ impl ComputeCommandEncoder {
+@@ -917,7 +921,7 @@ impl ComputeCommandEncoder {
              Some((_, declared, ..)) => *declared = merge(*declared, access),
              None => {
                  self.copied += over::copied(texture.as_deref());
@@ -390,7 +388,7 @@ index ee01d2ed5..05ac717b1 100644
              }
          }
          Ok(())
-@@ -915,6 +919,7 @@ impl ComputeCommandEncoder {
+@@ -937,6 +941,7 @@ impl ComputeCommandEncoder {
          let building = self.building();
          let block = building.device.block(heap)?;
          building.keep_block(&block);
@@ -398,7 +396,7 @@ index ee01d2ed5..05ac717b1 100644
          Ok(())
      }
  
-@@ -1278,6 +1283,33 @@ impl ComputeCommandEncoder {
+@@ -1356,6 +1361,33 @@ impl ComputeCommandEncoder {
              if self.facts.host {
                  building.wrote_host();
              }
@@ -432,7 +430,7 @@ index ee01d2ed5..05ac717b1 100644
              wrote
          };
          self.wrote |= wrote;
-@@ -1824,6 +1856,7 @@ pub(crate) type Declared = (
+@@ -2007,6 +2039,7 @@ pub(crate) type Declared = (
      Access,
      Option<Lent<Texture>>,
      Option<Span>,
@@ -440,7 +438,7 @@ index ee01d2ed5..05ac717b1 100644
      Option<Arc<Placement>>,
  );
  
-@@ -1891,7 +1924,7 @@ impl Accesses<'_> {
+@@ -2077,7 +2110,7 @@ impl Accesses<'_> {
              });
          let declared = (self.declared.iter())
              .filter(move |(_, access, texture, ..)| (buffers || texture.is_some()) && kept(*access))
@@ -450,10 +448,10 @@ index ee01d2ed5..05ac717b1 100644
                  (None, span) => span.map(|span| (Reached::Buffer(span), *access)),
              });
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index bea867fd9..dc82205e8 100644
+index a2d59cc6f31eb64307c1a886fe7cf75f401511b1..8384ebe05471bd0ae9596a241e334c09fa537e29 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -43,6 +43,7 @@ mod instance;
+@@ -45,6 +45,7 @@ mod instance;
  mod kept;
  mod kernel_map;
  mod memory;
@@ -462,10 +460,10 @@ index bea867fd9..dc82205e8 100644
  mod own;
  mod pass;
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 54d7800ec..1de4a1448 100644
+index 24c2d17f69c93697bdf42c4f0bc7b0e3ada7f38a..30c692ba28bf1f494e29b9fd083d6ab4b657ea0b 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -409,6 +409,18 @@ impl Memory {
+@@ -421,6 +421,18 @@ impl Memory {
          self.base
      }
  
@@ -486,7 +484,7 @@ index 54d7800ec..1de4a1448 100644
      /// `offset`.
 diff --git a/crates/metal2vulkan-runtime/src/obs3.rs b/crates/metal2vulkan-runtime/src/obs3.rs
 new file mode 100644
-index 000000000..1a9519969
+index 0000000000000000000000000000000000000000..1a9519969fe5052dbbca51f83a489c4a731ed1e9
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/obs3.rs
 @@ -0,0 +1,742 @@
@@ -1233,10 +1231,10 @@ index 000000000..1a9519969
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/over.rs b/crates/metal2vulkan-runtime/src/over.rs
-index 3acf869ab..2243b12d0 100644
+index c357be1d0493a515fdca894232e0ab3156102dc6..8874caca9b63cf07f965a692783e98950f340df7 100644
 --- a/crates/metal2vulkan-runtime/src/over.rs
 +++ b/crates/metal2vulkan-runtime/src/over.rs
-@@ -413,13 +413,13 @@ pub(crate) unsafe fn record(
+@@ -416,14 +416,13 @@ pub(crate) unsafe fn record(
      command: vk::CommandBuffer,
      copies: &Copies,
      counters: &Counters,
@@ -1244,21 +1242,22 @@ index 3acf869ab..2243b12d0 100644
 +) -> (bool, u64) {
      // SAFETY: the caller's contract.
 -    unsafe {
--        record_side(device, command, &copies.back, false, counters);
--        record_side(device, command, &copies.into, true, counters);
+-        let cause = Metric::OtherBarriers;
+-        record_side(device, command, &copies.back, false, cause, counters);
+-        record_side(device, command, &copies.into, true, cause, counters);
 -    }
 -    copies.back.iter().any(|copy| copy.shared)
 +    let im_upload = unsafe {
-+        let _ = record_side(device, command, &copies.back, false, counters);
-+        record_side(device, command, &copies.into, true, counters)
++        let _ = record_side(device, command, &copies.back, false, Metric::OtherBarriers, counters);
++        record_side(device, command, &copies.into, true, Metric::OtherBarriers, counters)
 +    };
 +    (copies.back.iter().any(|copy| copy.shared), im_upload)
  }
  
  /// Records `copies` into `command`: each buffer's bytes into its image (`into`), or back, between
-@@ -434,12 +434,13 @@ pub(crate) unsafe fn record_side(
-     copies: &[OverCopy],
+@@ -442,12 +441,13 @@ pub(crate) unsafe fn record_side(
      into: bool,
+     cause: Metric,
      counters: &Counters,
 -) {
 +) -> u64 {
@@ -1272,10 +1271,10 @@ index 3acf869ab..2243b12d0 100644
      let (layout, access) = match into {
          true => (vk::ImageLayout::TRANSFER_DST_OPTIMAL, A::TRANSFER_WRITE),
          false => (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, A::TRANSFER_READ),
-@@ -513,6 +514,12 @@ pub(crate) unsafe fn record_side(
+@@ -525,6 +525,12 @@ pub(crate) unsafe fn record_side(
                  ),
              }
-             counters.over_copied_directed(copy.bytes, copy.imported, into, copy.kind);
+             counters.over_copied_directed(copy.bytes, copy.imported, into, copy.class, copy.kind);
 +            if let Some(meta) = copy.im_meta {
 +                counters.record_im_copy(meta, into, copy.bytes);
 +                if into {
@@ -1285,19 +1284,19 @@ index 3acf869ab..2243b12d0 100644
          }
          device.cmd_pipeline_barrier2(
              command,
-@@ -523,6 +530,7 @@ pub(crate) unsafe fn record_side(
+@@ -535,6 +541,7 @@ pub(crate) unsafe fn record_side(
      }
-     counters.count(Metric::Barriers);
-     counters.count(Metric::Barriers);
+     counters.count(cause);
+     counters.count(cause);
 +    im_upload_bytes
  }
  
  /// A copy back a reader of a Managed buffer's device copy takes ([`ManagedOvers::backs`]): the
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index a33aac509..a5c5fae5f 100644
+index b1ab225a5d0cfde22242796aa8c46914214279fe..6ac9d9217cd7062d880bf7785607f5e738570436 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -522,7 +522,7 @@ fn slots<'a>(
+@@ -540,7 +540,7 @@ fn slots<'a>(
          .filter(move |(_, access, texture, ..)| {
              (buffers || texture.is_some()) && (!written || access.writes())
          })
@@ -1306,8 +1305,8 @@ index a33aac509..a5c5fae5f 100644
              (Some(texture), _) => Some((Reached::Texture(texture), *access)),
              (None, span) => span.map(|span| (Reached::Buffer(span), *access)),
          });
-@@ -922,6 +922,23 @@ fn begin(
-         building.wrote_host();
+@@ -946,6 +946,23 @@ fn begin(
+         }
      }
      building.overs_after(overs(), false);
 +    // OBS-3: unconditionally record render-pass attachments & resolve targets.
@@ -1330,7 +1329,7 @@ index a33aac509..a5c5fae5f 100644
      building.count(Metric::Passes);
      let earlier = [memory_barrier(Reach::Commands)];
      let mut away: Vec<vk::ImageMemoryBarrier2> = (pass.targets())
-@@ -1631,6 +1648,7 @@ impl RenderCommandEncoder {
+@@ -1682,6 +1699,7 @@ impl RenderCommandEncoder {
                  .copy(&self.core.device, self.command, buffer.device_range())
          };
          building.overs_after([(Reached::Buffer(buffer.span()), Access::Write)], false);
@@ -1338,7 +1337,7 @@ index a33aac509..a5c5fae5f 100644
          building.wrote_managed(&**buffer);
          if buffer.is_shared() {
              building.wrote_host();
-@@ -2020,7 +2038,7 @@ impl RenderCommandEncoder {
+@@ -2074,7 +2092,7 @@ impl RenderCommandEncoder {
      ) -> Result<(), Error> {
          let writes = usage.access().is_some_and(Access::writes);
          let building = self.building();
@@ -1347,7 +1346,7 @@ index a33aac509..a5c5fae5f 100644
              Resource::Buffer(buffer) => {
                  if !buffer.is_of(building.device.core()) {
                      return Err(Error::Refused(Refusal::OtherDevice));
-@@ -2030,6 +2048,7 @@ impl RenderCommandEncoder {
+@@ -2084,6 +2102,7 @@ impl RenderCommandEncoder {
                  }
                  building.keep(buffer);
                  let id = [buffer.id(), buffer.tracked_id()];
@@ -1355,7 +1354,7 @@ index a33aac509..a5c5fae5f 100644
                  let place = BufferObject::object(buffer).placement().cloned();
                  (
                      id,
-@@ -2037,6 +2056,7 @@ impl RenderCommandEncoder {
+@@ -2091,6 +2110,7 @@ impl RenderCommandEncoder {
                      None,
                      None,
                      Some(buffer.span()),
@@ -1363,7 +1362,7 @@ index a33aac509..a5c5fae5f 100644
                      place,
                  )
              }
-@@ -2057,6 +2077,7 @@ impl RenderCommandEncoder {
+@@ -2111,6 +2131,7 @@ impl RenderCommandEncoder {
                      texture.storage_gap(true, false),
                      Some(lent),
                      None,
@@ -1371,7 +1370,7 @@ index a33aac509..a5c5fae5f 100644
                      TextureObject::object(texture).placement().cloned(),
                  )
              }
-@@ -2085,7 +2106,7 @@ impl RenderCommandEncoder {
+@@ -2150,7 +2171,7 @@ impl RenderCommandEncoder {
              Some((_, each, ..)) => *each = merge(*each, access),
              None => {
                  declared.copied += over::copied(texture.as_deref());
@@ -1380,7 +1379,7 @@ index a33aac509..a5c5fae5f 100644
              }
          }
          self.changed();
-@@ -2689,6 +2710,45 @@ impl RenderCommandEncoder {
+@@ -2774,6 +2795,45 @@ impl RenderCommandEncoder {
          // it keeps a buffer bound to a slot: the GPU reads them as the draw runs.
          for buffer in [index_buffer, arguments].into_iter().flatten() {
              building.keep(buffer);
@@ -1427,10 +1426,10 @@ index a33aac509..a5c5fae5f 100644
          self.wrote |= writes_memory;
          (self.drew, self.pass_drew) = (true, true);
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 2cdaeb6ab..f82203eac 100644
+index c2518f5d673557394faae7a389c50e3e9b412889..186c9141eb6cc82ad813b5f9a40650271df6212f 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -333,6 +333,8 @@ pub(crate) struct Upload {
+@@ -347,6 +347,8 @@ pub(crate) struct Upload {
      /// Its pair of timestamp queries, its start written as it began and its end as it ends
      /// ([`times::begin_own`]); None where it runs untimed.
      stamps: Option<times::Pair>,
@@ -1439,7 +1438,7 @@ index 2cdaeb6ab..f82203eac 100644
  }
  
  /// A zero fill's buffer and its range of bytes.
-@@ -387,6 +389,8 @@ impl Upload {
+@@ -401,6 +403,8 @@ impl Upload {
                  filled: Vec::new(),
                  leading: None,
                  stamps: times::begin_own(core, command),
@@ -1448,7 +1447,7 @@ index 2cdaeb6ab..f82203eac 100644
              }),
              Err(error) => {
                  core.recorders.give_back(core, recorder);
-@@ -553,6 +557,8 @@ pub(crate) struct Staged {
+@@ -593,6 +597,8 @@ pub(crate) struct Staged {
      pub(crate) waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
      pub(crate) command: Option<vk::CommandBufferSubmitInfo<'static>>,
      pub(crate) signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
@@ -1457,7 +1456,7 @@ index 2cdaeb6ab..f82203eac 100644
  }
  
  /// One `VkSubmitInfo2` of a submission: the waits of its first segment, the commands of each of
-@@ -561,6 +567,8 @@ pub(crate) struct Info<'a> {
+@@ -601,6 +607,8 @@ pub(crate) struct Info<'a> {
      pub(crate) waits: &'a [vk::SemaphoreSubmitInfo<'static>],
      pub(crate) commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
      pub(crate) signals: &'a [vk::SemaphoreSubmitInfo<'static>],
@@ -1466,7 +1465,7 @@ index 2cdaeb6ab..f82203eac 100644
  }
  
  /// The submit infos of a submission's segments, in order: a segment that waits on nothing joins
-@@ -575,11 +583,15 @@ pub(crate) fn infos(segments: &[Staged]) -> Vec<Info<'_>> {
+@@ -615,11 +623,15 @@ pub(crate) fn infos(segments: &[Staged]) -> Vec<Info<'_>> {
              Some(last) if staged.waits.is_empty() && last.signals.is_empty() => {
                  last.commands.extend(staged.command);
                  last.signals = &staged.signals;
@@ -1482,7 +1481,7 @@ index 2cdaeb6ab..f82203eac 100644
              }),
          }
      }
-@@ -925,6 +937,31 @@ impl Work {
+@@ -974,6 +986,31 @@ impl Work {
          upload.entries += 1;
          upload.staging += staging;
          for item in held {
@@ -1514,7 +1513,7 @@ index 2cdaeb6ab..f82203eac 100644
              if !upload.held.iter().any(|kept| kept.is(&item)) {
                  upload.held.push(item);
              }
-@@ -2218,6 +2255,8 @@ fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>) -> Staged {
+@@ -2302,6 +2339,8 @@ fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>) -> Staged {
          command: segment
              .command
              .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command)),
@@ -1523,7 +1522,7 @@ index 2cdaeb6ab..f82203eac 100644
          ..Staged::default()
      };
      for (event, value) in &segment.signals {
-@@ -2420,6 +2459,8 @@ impl Batch {
+@@ -2510,6 +2549,8 @@ impl Batch {
      fn take(&mut self, taken: Vec<(usize, CopyIn)>) {
          let part = |copy_in: &CopyIn| Staged {
              command: Some(vk::CommandBufferSubmitInfo::default().command_buffer(copy_in.command)),
@@ -1532,27 +1531,28 @@ index 2cdaeb6ab..f82203eac 100644
              ..Staged::default()
          };
          let kept = put_ahead(&mut self.segments, &mut self.starts, taken, part);
-@@ -2579,11 +2620,15 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+@@ -2752,12 +2793,15 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
          // SAFETY: the upload's command buffer is recording, and only this thread has it; the
          // command buffers of the submission hold each texture, which holds its buffer, until it
          // retires, and each image is in its home layout, any move there recorded before.
 -        unsafe {
 +        let im_upload = unsafe {
              let copies: Vec<OverCopy> = backs.iter().map(|(_, copy, _)| *copy).collect();
--            over::record_side(device, last.command, &copies, false, &core.counters);
--            over::record_side(device, last.command, &overs, true, &core.counters);
+-            let (cause, counters) = (Metric::UploadBarriers, &core.counters);
+-            over::record_side(device, last.command, &copies, false, cause, counters);
+-            over::record_side(device, last.command, &overs, true, cause, counters);
 -        }
-+            let _ = over::record_side(device, last.command, &copies, false, &core.counters);
++            let _ = over::record_side(device, last.command, &copies, false, Metric::UploadBarriers, &core.counters);
 +            last.manifest.record_over_copies(&copies, false);
-+            let up = over::record_side(device, last.command, &overs, true, &core.counters);
++            let up = over::record_side(device, last.command, &overs, true, Metric::UploadBarriers, &core.counters);
 +            last.manifest.record_over_copies(&overs, true);
 +            up
 +        };
 +        last.im_upload_bytes = last.im_upload_bytes.saturating_add(im_upload);
          (last.held).extend(backs.into_iter().map(|(_, _, image)| Held::Texture(image)));
          record::barrier(device, last.command, Reach::Host);
-         core.counters.count(Metric::Barriers);
-@@ -2621,6 +2666,8 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+         core.counters.count(Metric::UploadBarriers);
+@@ -2792,6 +2836,8 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
          0..0,
          uploads.iter().map(|upload| Staged {
              command: Some(vk::CommandBufferSubmitInfo::default().command_buffer(upload.command)),
@@ -1561,18 +1561,9 @@ index 2cdaeb6ab..f82203eac 100644
              ..Staged::default()
          }),
      );
-@@ -2651,6 +2698,8 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
-             waits: Vec::new(),
-             command: Some(vk::CommandBufferSubmitInfo::default().command_buffer(tail.command)),
-             signals: last.signals,
-+            manifest: tail.manifest.clone(),
-+            im_upload_bytes: tail.im_upload_bytes,
-         };
-         let last = Staged {
-             signals: Vec::new(),
-@@ -2700,13 +2749,55 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+@@ -2875,13 +2921,55 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
          (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
-         for part in &parts {
+         for (_, part) in &parts {
              let merged = infos(part);
 +            if core.counters.phase1 {
 +                for info in &merged {
@@ -1630,7 +1621,7 @@ index 2cdaeb6ab..f82203eac 100644
                  .collect();
              // Counted before the call: the work can complete, and a thread waiting on it go on to
 diff --git a/crates/metal2vulkan-runtime/src/tests/submit_infos.rs b/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
-index 1d2326789..8feb5be61 100644
+index 1d2326789ae4abb20473d76ba2d05f9e38a99ed7..8feb5be6102226e5b8d6af49c63a2bb69c40236b 100644
 --- a/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
 @@ -38,6 +38,7 @@ fn segments_share_a_submit_info_until_an_event_wait_or_signal() {
@@ -1642,10 +1633,10 @@ index 1d2326789..8feb5be61 100644
      // The upload, three command buffers, the third signalling event 7; then one waiting on event
      // 8, one more, and the last with the progress semaphore (9).
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 91f65631b..17baee510 100644
+index 45e1cff4e2b0ced5ac0fb041bce71746d19c5f0e..2b4c90156fc127ceef419f96ee7c2ef7386acce5 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -363,6 +363,8 @@ struct Named {
+@@ -368,6 +368,8 @@ struct Named {
      /// A place for each level and slice, in order.
      places: Vec<BytesPlace>,
      form: Form,
@@ -1654,7 +1645,7 @@ index 91f65631b..17baee510 100644
  }
  
  impl Named {
-@@ -602,7 +604,7 @@ enum Under {
+@@ -613,7 +615,7 @@ enum Under {
      /// A heap texture's block, and the image's first byte there.
      Heap { block: Arc<Block>, at: u64 },
      /// The buffer a texture over a buffer lies over: its block, or its device copy.
@@ -1663,7 +1654,7 @@ index 91f65631b..17baee510 100644
      /// A surface plane's image in place ([`Device::new_exported_surface`]): the opaque
      /// handle's allocation it is bound in, or none for a dma-buf's plane on its own import; or
      /// a Direct3D 11 texture's plane (`d3d11`, `Device::import_d3d11_surface`, on Windows).
-@@ -733,6 +735,30 @@ impl Zeroing {
+@@ -744,6 +746,30 @@ impl Zeroing {
  }
  
  impl Image {
@@ -1692,9 +1683,9 @@ index 91f65631b..17baee510 100644
 +    }
 +
      /// Adds the image to `planes` where it is a Direct3D 11 texture's plane
-     /// (`Device::import_d3d11_surface`, on Windows) not yet there: each submission that reaches
-     /// such an image hands it over at its start and its end ([`handed`](Self::handed)).
-@@ -1595,6 +1621,7 @@ impl Device {
+     /// (`Device::import_d3d11_surface`, on Windows) not yet there: each `vkQueueSubmit2` that
+     /// reaches such an image hands it over at its start and its end ([`handed`](Self::handed)).
+@@ -1628,6 +1654,7 @@ impl Device {
                      buffer: Arc::clone(bytes.object()),
                      places: places.to_vec(),
                      form: Form::Managed,
@@ -1702,7 +1693,7 @@ index 91f65631b..17baee510 100644
                  };
                  (Some(named), vk::ImageLayout::UNDEFINED, plan.home())
              }
-@@ -1613,6 +1640,7 @@ impl Device {
+@@ -1646,6 +1673,7 @@ impl Device {
                          Ok(_) => Form::InPlace,
                          Err(cause) => Form::Copied(cause),
                      },
@@ -1710,7 +1701,7 @@ index 91f65631b..17baee510 100644
                  };
                  (Some(named), vk::ImageLayout::UNDEFINED, plan.home())
              }
-@@ -1696,7 +1724,7 @@ impl Device {
+@@ -1729,7 +1757,7 @@ impl Device {
                      reach,
                  };
                  let under = Under::Buffer {
@@ -1719,7 +1710,7 @@ index 91f65631b..17baee510 100644
                  };
                  (bind, Some(under))
              }
-@@ -1706,13 +1734,27 @@ impl Device {
+@@ -1739,13 +1767,27 @@ impl Device {
          let mut made = unsafe { make(core, &d, &shape, &plan, bind) };
          // Where the device's linear image does not take the texture's layout, an image of its own
          // that the submissions copy the bytes into and back.
@@ -1754,7 +1745,7 @@ index 91f65631b..17baee510 100644
          }
          let (image, backing, bytes, sampled, storage) = made.map_err(|unmade| unmade.error(&d))?;
          // The import's range the image's memory is: its bytes from its place.
-@@ -3499,6 +3541,8 @@ enum Unmade {
+@@ -3587,6 +3629,8 @@ enum Unmade {
      /// The device's linear image of a texture over a buffer does not lie in the buffer's memory
      /// as the texture's bytes do ([`Bind::InPlace`]): the cause its copies count under.
      Unfit(OverCause),
@@ -1763,7 +1754,7 @@ index 91f65631b..17baee510 100644
      Failed(Error),
  }
  
-@@ -3514,7 +3558,7 @@ impl Unmade {
+@@ -3602,7 +3646,7 @@ impl Unmade {
      fn error(self, d: &TextureDescriptor) -> Error {
          match self {
              Unmade::Failed(error) => error,
@@ -1772,7 +1763,7 @@ index 91f65631b..17baee510 100644
                  pixel_format: d.pixel_format,
              }),
          }
-@@ -3770,7 +3814,7 @@ impl Made {
+@@ -3858,7 +3902,7 @@ impl Made {
              memory,
              base,
              memory_type,
@@ -1781,7 +1772,7 @@ index 91f65631b..17baee510 100644
              explicit_modifier,
              usage: _,
              block_len,
-@@ -3787,8 +3831,10 @@ impl Made {
+@@ -3875,8 +3919,10 @@ impl Made {
              // SAFETY: the image is the device's, linear (or single-plane DRM_FORMAT_MOD_LINEAR),
              // of one level and layer of a color format.
              let layout = unsafe { device.get_image_subresource_layout(image, subresource) };
@@ -1794,7 +1785,7 @@ index 91f65631b..17baee510 100644
                  && at
                      .checked_add(requirements.size)
                      .is_some_and(|end| end <= block_len);
-@@ -3804,6 +3850,34 @@ impl Made {
+@@ -3892,6 +3938,34 @@ impl Made {
                  None
              };
              if let Some(cause) = unfit {
@@ -1829,7 +1820,7 @@ index 91f65631b..17baee510 100644
                  return Err(Unmade::Unfit(cause));
              }
              (Backing::InBlock, memory, base + at)
-@@ -4382,6 +4456,32 @@ impl TextureInner {
+@@ -4566,6 +4640,32 @@ impl TextureInner {
  }
  
  impl TextureInner {
@@ -1862,7 +1853,7 @@ index 91f65631b..17baee510 100644
      /// The block of the heap its image lies in, where it is a heap's texture: the block a
      /// `use_heap` declaration names.
      pub(crate) fn heap_block(&self) -> Option<BlockId> {
-@@ -4847,6 +4947,7 @@ impl Texture {
+@@ -5064,6 +5164,7 @@ impl Texture {
                  buffer: named.buffer.clone(),
                  places: levels.clone().flat_map(level_places).collect(),
                  form: named.form,
@@ -1870,7 +1861,7 @@ index 91f65631b..17baee510 100644
              }
          });
          let view = TextureInner {
-@@ -6128,6 +6229,13 @@ pub(crate) trait TextureObject {
+@@ -6409,6 +6510,13 @@ pub(crate) trait TextureObject {
              + u64::from(d.width) * u64::from(unit.bytes);
          let whole = named.buffer.span();
          let image = inner.imaged();
@@ -1884,7 +1875,7 @@ index 91f65631b..17baee510 100644
          let copy = OverCopy {
              image: image.image,
              home: image.home,
-@@ -6152,6 +6260,8 @@ pub(crate) trait TextureObject {
+@@ -6434,6 +6542,8 @@ pub(crate) trait TextureObject {
                  height: d.height,
                  usage: d.usage,
              },
@@ -1893,7 +1884,7 @@ index 91f65631b..17baee510 100644
          };
          Some((&named.buffer, copy))
      }
-@@ -6580,6 +6690,7 @@ impl Device {
+@@ -6862,6 +6972,7 @@ impl Device {
                  bytes_per_image: 0,
              }],
              form: Form::InPlace,
@@ -1901,7 +1892,7 @@ index 91f65631b..17baee510 100644
          };
          let inner = TextureInner {
              core: Arc::clone(core),
-@@ -6647,6 +6758,10 @@ pub(crate) struct OverCopy {
+@@ -6933,6 +7044,10 @@ pub(crate) struct OverCopy {
      /// in too), and its pixel format, size and usage: the kind its copies name
      /// ([`Counters::over_copy_kinds`]).
      pub(crate) kind: OverCopyKind,
@@ -1912,20 +1903,3 @@ index 91f65631b..17baee510 100644
  }
  
  impl crate::kept::Handle for Texture {
-diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index e8bd94e0d..1cf6a8994 100644
---- a/crates/metal2vulkan/tests/api_signatures.tsv
-+++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -5972,9 +5972,12 @@ method	metal2vulkan-runtime::ComputePipelineState::thread_execution_width	pub fn
- method	metal2vulkan-runtime::Counters::gauges	pub fn gauges(&self) -> Gauges
- method	metal2vulkan-runtime::Counters::metrics	pub fn metrics(&self) -> Metrics
- method	metal2vulkan-runtime::Counters::over_copy_kinds	pub fn over_copy_kinds(&self, from: usize) -> Vec<OverCopyKind>
-+method	metal2vulkan-runtime::Counters::phase1_im_snapshot	pub fn phase1_im_snapshot(&self) -> Option<[u64; 64]>
-+method	metal2vulkan-runtime::Counters::phase1_im_top16	pub fn phase1_im_top16(&self) -> Vec<[u64; 16]>
- method	metal2vulkan-runtime::Counters::phase1_pf_snapshot	pub fn phase1_pf_snapshot(&self) -> Option<[u64; 12]>
- method	metal2vulkan-runtime::Counters::phase1_runtime_extras	pub fn phase1_runtime_extras(&self) -> [u64; 2]
- method	metal2vulkan-runtime::Counters::phase1_snapshot	pub fn phase1_snapshot(&self) -> Option<[u64; 63]>
-+method	metal2vulkan-runtime::Counters::set_darwin_submit_manifest	pub fn set_darwin_submit_manifest(&self, enabled: bool)
- method	metal2vulkan-runtime::Counters::set_phase1_turnip_hooks	pub unsafe fn set_phase1_turnip_hooks(&self, set_pass_tag: Option<unsafe extern "C" fn(*const std::ffi::c_void)>, set_submit_seq: Option<unsafe extern "C" fn(u64)>)
- method	metal2vulkan-runtime::Counters::variant_makes	pub fn variant_makes(&self, from: u64) -> Vec<VariantMake>
- method	metal2vulkan-runtime::DepthStencilState::descriptor	pub fn descriptor(&self) -> &DepthStencilDescriptor

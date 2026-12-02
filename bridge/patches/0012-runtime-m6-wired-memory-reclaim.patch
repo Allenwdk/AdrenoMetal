@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index de349bf61..d5c00a27d 100644
+index 849b93d4052ed371c3b51fbc91371dd0d48399fc..b6f4e771772eaf12c5a2d97e465ff024a839aff2 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -251,6 +251,24 @@ pub(crate) fn fb_inpass_allowed_value(value: Option<&std::ffi::OsStr>) -> bool {
+@@ -255,6 +255,24 @@ pub(crate) fn fb_inpass_allowed_value(value: Option<&std::ffi::OsStr>) -> bool {
      value == Some(std::ffi::OsStr::new("1"))
  }
  
@@ -27,7 +27,7 @@ index de349bf61..d5c00a27d 100644
  pub(crate) fn want_fb_inpass(
      feedback_loop: bool,
      allowed: bool,
-@@ -919,11 +937,31 @@ impl Device {
+@@ -968,11 +986,31 @@ impl Device {
  
          let work = Work::new();
          let alignment = memory::buffer_alignment(&device);
@@ -59,7 +59,7 @@ index de349bf61..d5c00a27d 100644
          );
          let submit_calls = Arc::new(SubmitCalls::new(counters.clone()));
          let live = instance.teardowns().live();
-@@ -1011,7 +1049,9 @@ impl Device {
+@@ -1062,7 +1100,9 @@ impl Device {
          device.shared.core.counters.rise(Gauge::HandlesOut);
          // A thread that does not start drops the device, which stops those that did.
          let core = &device.shared.core;
@@ -70,7 +70,7 @@ index de349bf61..d5c00a27d 100644
          let reaper = spawn("m2v-reaper", core, Role::Reaper, reaper::run)?;
          lock(&device.shared.threads).reaper = Some(reaper);
          let blocks = spawn("m2v-blocks", core, Role::Blocks, memory::run)?;
-@@ -1287,6 +1327,13 @@ impl Device {
+@@ -1349,6 +1389,13 @@ impl Device {
          Ok(())
      }
  
@@ -85,10 +85,10 @@ index de349bf61..d5c00a27d 100644
      pub(crate) fn core(&self) -> &Arc<Core> {
          &self.shared.core
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 3c6c88628..149d314f1 100644
+index 13e25680f20c5a65382c025e8a681202829f82ca..dd0de57b7f8cbb3f361ca1654b5e2171005c6ee2 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -680,8 +680,29 @@ impl Allocation {
+@@ -692,8 +692,29 @@ impl Allocation {
  /// age, one at a time, once the work committed before it went idle completed ([`Wait`]); so wait
  /// the frees of imported and exported blocks, and the objects released under work in flight
  /// ([`Pool::release`]).
@@ -118,7 +118,7 @@ index 3c6c88628..149d314f1 100644
      /// Signalled whenever the state changes, for the block-maker thread and for takers waiting
      /// on it.
      changed: Condvar,
-@@ -769,6 +790,9 @@ enum Rule {
+@@ -781,6 +802,9 @@ enum Rule {
      /// The allocation to free next: a retiring one, else the oldest idle one of
      /// [`IDLE_AGE_NANOS`] or more.
      Free(vk::DeviceMemory),
@@ -128,7 +128,7 @@ index 3c6c88628..149d314f1 100644
  }
  
  /// Memory of its own that an object of another thread held, given back for the block-maker thread
-@@ -814,6 +838,8 @@ struct State {
+@@ -826,6 +850,8 @@ struct State {
      /// Per class, the block-maker thread could not make the last allocation it tried. It tries
      /// again after the class's next take or give-back.
      failed: [bool; 2],
@@ -137,7 +137,7 @@ index 3c6c88628..149d314f1 100644
      /// Per class, when the block-maker thread's last free of an idle allocation of it ended, in
      /// nanoseconds of [`host_time`](crate::host_time); 0 before one.
      freed_at: [u64; 2],
-@@ -935,17 +961,24 @@ impl Pool {
+@@ -953,17 +979,24 @@ impl Pool {
          counters: Counters,
          granularity: u64,
          alignment: u64,
@@ -163,7 +163,7 @@ index 3c6c88628..149d314f1 100644
                  making: None,
                  stop: false,
                  next_id: 1,
-@@ -1179,6 +1212,12 @@ impl Pool {
+@@ -1197,6 +1230,12 @@ impl Pool {
                  (self.counters).long_reuse(class == MemoryClass::Shared);
              }
              self.counters.carved();
@@ -176,7 +176,7 @@ index 3c6c88628..149d314f1 100644
              self.settle(&mut state, class);
              // The block-maker thread runs the idle rule on this take, and makes an allocation
              // where it took the class's last wholly free unit.
-@@ -1188,6 +1227,12 @@ impl Pool {
+@@ -1206,6 +1245,12 @@ impl Pool {
          drop(state);
          let memory = self.own(core, class, len, align, id, site)?;
          let mut state = self.lock();
@@ -189,7 +189,7 @@ index 3c6c88628..149d314f1 100644
          self.settle(&mut state, class);
          self.changed.notify_all();
          Ok(took(memory, true))
-@@ -1351,17 +1396,33 @@ impl Pool {
+@@ -1369,17 +1414,33 @@ impl Pool {
      /// to free is a retiring one, a spilled one that emptied, so the next allocation tries
      /// device-local memory again; else the oldest idle one it weighs ([`State::aging`]), once it
      /// has been idle for [`IDLE_AGE_NANOS`].
@@ -227,7 +227,7 @@ index 3c6c88628..149d314f1 100644
      }
  
      /// Takes back a block taken with [`take`](Self::take): its bytes are a free range of its
-@@ -1570,6 +1631,33 @@ impl State {
+@@ -1588,6 +1649,33 @@ impl State {
      /// takes come and go within a unit's bytes keeps its reserve with no allocation made or freed.
      /// A long allocation, which a take longer than the unit made for itself, is never the reserve:
      /// the rule frees it at its idle age, so it is not held for the device's life.
@@ -261,7 +261,7 @@ index 3c6c88628..149d314f1 100644
      fn aging(&self, class: MemoryClass) -> (Vec<(u64, vk::DeviceMemory)>, u64) {
          let idle = (self.allocations[class.index()].iter())
              .filter(|allocation| allocation.live == 0 && !allocation.retiring);
-@@ -1784,16 +1872,20 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1802,16 +1890,20 @@ pub(crate) fn run(core: Arc<Core>) {
              state = pool.lock();
              continue;
          }
@@ -285,7 +285,7 @@ index 3c6c88628..149d314f1 100644
                      state.allocations[class.index()].push(allocation);
                  }
                  None => state.failed[class.index()] = true,
-@@ -1803,7 +1895,7 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1821,7 +1913,7 @@ pub(crate) fn run(core: Arc<Core>) {
              continue;
          }
          // The idle rule, both classes: the next allocation to free; first, a preprocess region
@@ -294,7 +294,7 @@ index 3c6c88628..149d314f1 100644
          let now = crate::host_time();
          let mut wake: Option<Duration> = None;
          match (core.indirect.as_ref()).and_then(|indirect| indirect.due(now)) {
-@@ -1817,10 +1909,32 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1835,10 +1927,32 @@ pub(crate) fn run(core: Arc<Core>) {
              Some(Err(at)) => wake = Some(Duration::from_nanos(at.saturating_sub(now))),
              None => {}
          }
@@ -329,7 +329,7 @@ index 3c6c88628..149d314f1 100644
                      let Some(mut wait) = state.find(class, memory).map(|a| a.wait) else {
                          continue;
                      };
-@@ -1838,6 +1952,9 @@ pub(crate) fn run(core: Arc<Core>) {
+@@ -1856,6 +1970,9 @@ pub(crate) fn run(core: Arc<Core>) {
                          }
                          None => continue,
                      }
@@ -339,7 +339,7 @@ index 3c6c88628..149d314f1 100644
                      gone = state.take_out(class, memory);
                      pool.settle(&mut state, class);
                      break;
-@@ -2920,3 +3037,230 @@ pub(crate) fn free_all(core: &mut Core) {
+@@ -2938,3 +3055,230 @@ pub(crate) fn free_all(core: &mut Core) {
          free_allocation(core, allocation);
      }
  }
@@ -571,7 +571,7 @@ index 3c6c88628..149d314f1 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/places.rs b/crates/metal2vulkan-runtime/src/places.rs
-index 137fb5790..f58ebd627 100644
+index 137fb5790de850552affd179497df69d9912266a..f58ebd62784fa83c277c3816db4dd29486fe146b 100644
 --- a/crates/metal2vulkan-runtime/src/places.rs
 +++ b/crates/metal2vulkan-runtime/src/places.rs
 @@ -23,6 +23,7 @@ use crate::counters::{Gauge, Site};
@@ -707,10 +707,10 @@ index 137fb5790..f58ebd627 100644
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index eadf5e756..e03a08ad4 100644
+index 18b7252e6425c22b81aacba2a13605735e759891..02a2264c40faf75ad4f9b0e87777123e35ecdf69 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -188,6 +188,9 @@ pub(crate) mod waits {
+@@ -191,6 +191,9 @@ pub(crate) mod waits {
  /// The submit side: the FIFOs and the upload, and the submit thread's wake-up.
  pub(crate) struct Work {
      state: Mutex<WorkState>,
@@ -720,7 +720,7 @@ index eadf5e756..e03a08ad4 100644
      changed: Condvar,
      /// A span of the staging region another call held was released, or the device closed or was
      /// lost: a staging call asleep for it looks again ([`Work::stage`]). Signalled only while one
-@@ -623,6 +626,7 @@ enum Step {
+@@ -663,6 +666,7 @@ enum Step {
  impl Work {
      pub(crate) fn new() -> Work {
          Work {
@@ -728,7 +728,7 @@ index eadf5e756..e03a08ad4 100644
              state: Mutex::new(WorkState {
                  fifos: Vec::new(),
                  next_seq: 0,
-@@ -1113,21 +1117,43 @@ impl Work {
+@@ -1164,21 +1168,43 @@ impl Work {
      ///
      /// Err: what [`Region::new`] returns.
      pub(crate) fn make_staging_region(&self, core: &Core) -> Result<(), Error> {
@@ -777,15 +777,3 @@ index eadf5e756..e03a08ad4 100644
      }
  
      /// At teardown: the staging region, for the core to free.
-diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index b5865bf5e..0021a6144 100644
---- a/crates/metal2vulkan/tests/api_signatures.tsv
-+++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -6033,6 +6033,7 @@ method	metal2vulkan-runtime::Device::raw	pub fn raw(&self) -> RawDevice<'_>
- method	metal2vulkan-runtime::Device::read_write_texture_support	pub fn read_write_texture_support(&self) -> ReadWriteTextureTier
- method	metal2vulkan-runtime::Device::record_stage_breach	pub fn record_stage_breach(&self, request: &StageRequest, breach: StageBreach)
- method	metal2vulkan-runtime::Device::release_block	pub fn release_block(&self, block: Block) -> Result<(), Error>
-+method	metal2vulkan-runtime::Device::release_kept_memory	pub fn release_kept_memory(&self) -> usize
- method	metal2vulkan-runtime::Device::report_loss	pub fn report_loss(&self, loss: DeviceLoss)
- method	metal2vulkan-runtime::Device::supports_function_pointers	pub fn supports_function_pointers(&self) -> bool
- method	metal2vulkan-runtime::Device::supports_texture_sample_count	pub fn supports_texture_sample_count(&self, count: u32) -> bool

@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index d1a7177..b3c3ce1 100644
+index 70c57b8a8f1bfa4ec682ae2b1dac895c0c4df784..ff07574eef228ee018ea7c5ed333adc33c4812ee 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -3030,6 +3030,11 @@ fn checked(d: &TextureDescriptor) -> Result<(Shape, TextureUsage), Error> {
+@@ -3108,6 +3108,11 @@ fn checked(d: &TextureDescriptor) -> Result<(Shape, TextureUsage), Error> {
  /// takes it.
  pub(crate) fn usage_taken(d: &TextureDescriptor) -> TextureUsage {
      match d.usage.is_empty() {
@@ -14,7 +14,7 @@ index d1a7177..b3c3ce1 100644
          true => {
              TextureUsage::SHADER_READ
                  | TextureUsage::SHADER_WRITE
-@@ -7287,3 +7292,23 @@ impl Texture {
+@@ -7573,3 +7578,23 @@ impl Texture {
          }
      }
  }
