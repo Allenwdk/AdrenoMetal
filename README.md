@@ -16,6 +16,12 @@ The five UniXNU runtime and translator changes are maintained directly in `UniXN
 
 ## Bridge architecture
 
+The Uke consumer patches accept metallib containers whose metadata begins
+directly after the function table, without an extended-header tag list. Section
+offsets bound an existing extended header, while metadata and bitcode hash
+validation remain in place. The parser regression covers both metadata size
+conventions, a missing header, a truncated header and corrupted bitcode.
+
 Both buffer/texture blit selectors with `options:MTLBlitOptionNone` enter the
 same validated copy path as their no-options forms. Unity uses the options
 selector for dynamic glyph atlas uploads. Unsupported aspect/layout options
