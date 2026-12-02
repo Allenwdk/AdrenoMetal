@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index d5c00a27d..27cb73372 100644
+index b6f4e771772eaf12c5a2d97e465ff024a839aff2..c6ebe96769f66b92788b5057b4a46f781ee8e7a3 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -951,7 +951,7 @@ impl Device {
+@@ -1000,7 +1000,7 @@ impl Device {
              .saturating_mul(1_000_000),
              reserve_low_water_bytes: parse_env_u64_default(
                  std::env::var_os("METAL2VULKAN_RESERVE_LOW_WATER_MB").as_deref(),
@@ -12,10 +12,10 @@ index d5c00a27d..27cb73372 100644
              .saturating_mul(1 << 20),
          };
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index f907ed199..66c8ab9c3 100644
+index 161f92fab6e33dfdb417703a47f5e5670010957e..431754852e6e0f05674694d60b0f8dc671059054 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -236,27 +236,26 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
+@@ -242,27 +242,26 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
  /// uniform texel buffer counts as a sampled image and a storage one as a storage image against the
  /// update-after-bind limits, whose least, per stage and per set, is 500,000 on a device that
  /// supports `descriptorIndexing`.
@@ -50,7 +50,7 @@ index f907ed199..66c8ab9c3 100644
  /// The elements of each sampler array: the indices resource IDs reach, then the variants'.
  pub(crate) const SAMPLER_ELEMENTS: u32 = SAMPLERS + SAMPLER_VARIANTS;
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 149d314f1..c344a8bca 100644
+index dd0de57b7f8cbb3f361ca1654b5e2171005c6ee2..902d7a0b44d656f560d14527a2be8d456acae1ea 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
 @@ -38,7 +38,7 @@ use std::time::Duration;
@@ -62,7 +62,7 @@ index 149d314f1..c344a8bca 100644
  
  /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
  /// the device's `bufferImageGranularity` where that is larger: no block shares a page of that
-@@ -695,7 +695,7 @@ impl Default for PoolPolicy {
+@@ -707,7 +707,7 @@ impl Default for PoolPolicy {
              lazy_staging: false,
              trim_reserves: false,
              reserve_idle_ns: 5_000_000_000,
@@ -71,7 +71,7 @@ index 149d314f1..c344a8bca 100644
          }
      }
  }
-@@ -3153,14 +3153,14 @@ mod m6_wired_memory_tests {
+@@ -3171,14 +3171,14 @@ mod m6_wired_memory_tests {
          let policy = PoolPolicy {
              trim_reserves: true,
              reserve_idle_ns: 100_000_000,
@@ -88,7 +88,7 @@ index 149d314f1..c344a8bca 100644
          state.allocations[MemoryClass::Private.index()].push(fake_alloc(
              1,
              MemoryClass::Private,
-@@ -3169,12 +3169,12 @@ mod m6_wired_memory_tests {
+@@ -3187,12 +3187,12 @@ mod m6_wired_memory_tests {
              64 << 10,
              0,
          ));
@@ -106,10 +106,10 @@ index 149d314f1..c344a8bca 100644
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/staging.rs b/crates/metal2vulkan-runtime/src/staging.rs
-index 22294ef35..82fbc6dd2 100644
+index dc67bf23b7452e1f62c41b747e1312ce3e77aa38..3a640d0f23b15098f27d01c54f0fe40e5cfc8bf1 100644
 --- a/crates/metal2vulkan-runtime/src/staging.rs
 +++ b/crates/metal2vulkan-runtime/src/staging.rs
-@@ -29,7 +29,7 @@ use std::sync::Arc;
+@@ -30,7 +30,7 @@ use std::sync::Arc;
  pub(crate) const SPAN_ALIGN: u64 = 256;
  
  /// The staging region's bytes.
@@ -119,23 +119,23 @@ index 22294ef35..82fbc6dd2 100644
  /// The ring's arithmetic: its spans, oldest first, each with the progress value at which it is
  /// free.
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index f228f68e6..eb5b46b9d 100644
+index 91c8efb777d976e723e6c02fe5cc3fc5dffd2355..6d7815bcebecd11ce383f4fb944fec37823a9dbe 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2302;
-+pub const SEMANTICS_VERSION: u32 = 2303;
+-pub const SEMANTICS_VERSION: u32 = 2309;
++pub const SEMANTICS_VERSION: u32 = 2310;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/pipeline/link.rs b/crates/metal2vulkan/src/pipeline/link.rs
-index 48083ad73..f4b859372 100644
+index a1df8e270647ca24eccaf92ac81056df3bcf0562..10bd1b35af57688e3cb62ff54b46b04dd663458e 100644
 --- a/crates/metal2vulkan/src/pipeline/link.rs
 +++ b/crates/metal2vulkan/src/pipeline/link.rs
-@@ -1048,13 +1048,13 @@ fn heap_set(
+@@ -1034,13 +1034,13 @@ fn heap_set(
  /// texel-buffer array (binding 6): one element per index a texture's resource ID may hold, the
  /// same index in each (`docs/RESOURCE-ID.md`). A power of two, so an argument buffer's texture
  /// index masked below it (`lower::access::handle`) is an element of each.

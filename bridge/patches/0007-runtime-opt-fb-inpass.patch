@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index a293ee3df..29d8825bf 100644
+index 3f024d8b542abc7c72617e940bc4616febdc970e..1f77039f6369a2605f6ea7ea1ac971466d213494 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -865,8 +865,10 @@ struct Atomics {
+@@ -977,8 +977,10 @@ struct Atomics {
      obs5_next_encoder_seq: AtomicU64,
      obs5_next_submit_seq: AtomicU64,
      obs5_pf_counts: [AtomicU64; 12],
@@ -15,7 +15,7 @@ index a293ee3df..29d8825bf 100644
      obs5_turnip_pass_tag_fn: AtomicUsize,
      obs5_turnip_submit_seq_fn: AtomicUsize,
      obs5_rendering_interrupts: AtomicU64,
-@@ -1646,9 +1648,10 @@ impl Counters {
+@@ -1850,9 +1852,10 @@ impl Counters {
          Some(out)
      }
  
@@ -29,7 +29,7 @@ index a293ee3df..29d8825bf 100644
          let e = &self.atomics.obs5_pf_exec;
          [
              1,
-@@ -1657,9 +1660,24 @@ impl Counters {
+@@ -1861,9 +1864,24 @@ impl Counters {
              e[2].load(Relaxed),
              e[3].load(Relaxed),
              e[4].load(Relaxed),
@@ -55,10 +55,10 @@ index a293ee3df..29d8825bf 100644
          let e = &self.atomics.obs5_pf_exec;
          e[0].fetch_add(1, Relaxed);
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index b35f200f7..d2c918c36 100644
+index 3593ac4cc176f54aefb50b02d84a3bfb01122749..de6babe3ae7c883798a527b2ccb9aed696d2f847 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -246,6 +246,21 @@ pub(crate) fn dyn_fb_allowed_value(value: Option<&std::ffi::OsStr>) -> bool {
+@@ -250,6 +250,21 @@ pub(crate) fn dyn_fb_allowed_value(value: Option<&std::ffi::OsStr>) -> bool {
      value != Some(std::ffi::OsStr::new("0"))
  }
  
@@ -80,7 +80,7 @@ index b35f200f7..d2c918c36 100644
  pub(crate) fn want_dynamic_feedback_loop(
      feedback_loop: bool,
      dyn_fb_allowed: bool,
-@@ -285,6 +300,9 @@ pub(crate) struct Core {
+@@ -294,6 +309,9 @@ pub(crate) struct Core {
      /// `vkCmdSetAttachmentFeedbackLoopEnableEXT` when `VK_EXT_attachment_feedback_loop_dynamic_state`
      /// is enabled; `None` falls back to static `VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT`.
      pub(crate) feedback_loop_dynamic: Option<CmdSetAttachmentFeedbackLoopEnableEXT>,
@@ -90,7 +90,7 @@ index b35f200f7..d2c918c36 100644
      /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
      /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
      pub(crate) fault: Option<ash::ext::device_fault::Device>,
-@@ -702,6 +720,46 @@ impl Device {
+@@ -746,6 +764,46 @@ impl Device {
              extensions.push(dyn_fb_ext.to_owned());
              features = features.push_next(&mut dyn_fb_enable);
          }
@@ -137,15 +137,15 @@ index b35f200f7..d2c918c36 100644
          let pointers: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
          let mut info = vk::DeviceCreateInfo::default()
              .queue_create_infos(std::slice::from_ref(&queue_info))
-@@ -752,6 +810,7 @@ impl Device {
-         let max_allocations = properties.properties.limits.max_memory_allocation_count;
+@@ -797,6 +855,7 @@ impl Device {
          let granularity = properties.properties.limits.buffer_image_granularity;
+         let atom = properties.properties.limits.non_coherent_atom_size;
          let counters = Counters::new();
 +        counters.set_fb_inpass_enabled(fb_inpass);
          let caches = Caches::new(
              options.pipeline_cache_dir.as_deref(),
              (options.pipeline_cache_cap).unwrap_or(cache::DEFAULT_CAP),
-@@ -883,6 +942,7 @@ impl Device {
+@@ -933,6 +992,7 @@ impl Device {
              calibrated,
              feedback_loop: capabilities.feedback_loop,
              feedback_loop_dynamic,
@@ -154,10 +154,10 @@ index b35f200f7..d2c918c36 100644
              indirect,
              attachment_reads: capabilities.attachment_reads,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index cfe25467c..e3062341d 100644
+index 5bb64c3f7bcadf95dbc687469f5d5576061eea71..b1757d447208c94e6b97db7b7b576e7e58bc4b5f 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -473,6 +473,7 @@ struct BeganRender {
+@@ -474,6 +474,7 @@ struct BeganRender {
      command: vk::CommandBuffer,
      visibility: Option<Visibility>,
      fused_from: Option<DeferredRendering>,
@@ -165,7 +165,7 @@ index cfe25467c..e3062341d 100644
  }
  
  /// `MTLViewport`: an origin and size in pixels, and a depth range.
-@@ -1116,6 +1117,9 @@ pub struct RenderCommandEncoder {
+@@ -1134,6 +1135,9 @@ pub struct RenderCommandEncoder {
      pf_fused_encoders: u32,
      /// Whether this encoder (or an earlier encoder in this open Vulkan scope) fused onto a predecessor.
      pf_obs_fusible: bool,
@@ -175,7 +175,7 @@ index cfe25467c..e3062341d 100644
  }
  
  impl CommandBuffer {
-@@ -1147,6 +1151,7 @@ impl CommandBuffer {
+@@ -1165,6 +1169,7 @@ impl CommandBuffer {
                  command,
                  visibility,
                  fused_from,
@@ -183,7 +183,7 @@ index cfe25467c..e3062341d 100644
              }) => {
                  let init = EncoderInitialState::for_area(pass.area);
                  let (
-@@ -1241,6 +1246,7 @@ impl CommandBuffer {
+@@ -1259,6 +1264,7 @@ impl CommandBuffer {
                      pf_body_unsafe: false,
                      pf_fused_encoders,
                      pf_obs_fusible,
@@ -191,7 +191,7 @@ index cfe25467c..e3062341d 100644
                      pass,
                  })
              }
-@@ -1352,6 +1358,7 @@ fn begin(
+@@ -1370,6 +1376,7 @@ fn begin(
                  command,
                  visibility: None,
                  fused_from: Some(deferred),
@@ -199,9 +199,9 @@ index cfe25467c..e3062341d 100644
              });
          }
          // Not fusible: close E1's open rendering & restore layouts BEFORE E2 records anything.
-@@ -1440,14 +1447,23 @@ fn begin(
+@@ -1464,14 +1471,23 @@ fn begin(
          }
-         building.count(Metric::Barriers);
+         building.count(Metric::PassStartBarriers);
      }
 -    // SAFETY: the command buffer records outside any render pass and keeps each attachment's
 -    // texture until it retires; each attachment is in the layout the pass names.
@@ -226,7 +226,7 @@ index cfe25467c..e3062341d 100644
      })
  }
  
-@@ -2316,6 +2332,67 @@ impl RenderCommandEncoder {
+@@ -2370,6 +2386,67 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -294,7 +294,7 @@ index cfe25467c..e3062341d 100644
      /// Ends the rendering, records one global memory barrier and begins the rendering again: the
      /// encoder's draws so far are ordered before its later ones.
      fn ordered(&mut self) -> Result<(), Error> {
-@@ -2429,6 +2506,8 @@ impl RenderCommandEncoder {
+@@ -2483,6 +2560,8 @@ impl RenderCommandEncoder {
          if planned.iter().all(Vec::is_empty) {
              return Ok(());
          }
@@ -303,7 +303,7 @@ index cfe25467c..e3062341d 100644
          let destination = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
          let read_only = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
          let (mut away, mut back, mut copies) = (Vec::new(), Vec::new(), Vec::new());
-@@ -3322,6 +3401,7 @@ impl RenderCommandEncoder {
+@@ -3411,6 +3490,7 @@ impl RenderCommandEncoder {
              .core
              .feedback_loop_dynamic
              .and_then(|_| building.feedback_loop_needed(desired_feedback));
@@ -311,7 +311,7 @@ index cfe25467c..e3062341d 100644
          let core = &*self.core;
          let command = self.command;
          // SAFETY: the command buffer is inside the pass's rendering, which the pipeline renders
-@@ -3891,7 +3971,11 @@ impl RenderCommandEncoder {
+@@ -4016,7 +4096,11 @@ impl RenderCommandEncoder {
                  if !found.moves.is_empty() {
                      self.feedback_moves(found.moves)?;
                  } else if found.reads && self.owed {
@@ -324,7 +324,7 @@ index cfe25467c..e3062341d 100644
                  }
                  if !found.shadow_reads.is_empty() {
                      self.shadow_copies(&found.shadow_reads)?;
-@@ -4043,8 +4127,9 @@ impl RenderCommandEncoder {
+@@ -4176,8 +4260,9 @@ impl RenderCommandEncoder {
                      .find(|s| s.hazard == hazard)
                      .map_or_else(|| Held::default().holds(areas), |s| s.held.holds(areas))
              };
@@ -335,7 +335,7 @@ index cfe25467c..e3062341d 100644
                  || !found.shadow_reads.iter().all(held)
              {
                  return true;
-@@ -4264,6 +4349,14 @@ impl RenderCommandEncoder {
+@@ -4359,6 +4444,14 @@ impl RenderCommandEncoder {
              .expect("an encoder holds its command buffer's recording until it ends");
          let core = &*self.core;
          self.pf_body_unsafe = true;
@@ -350,7 +350,7 @@ index cfe25467c..e3062341d 100644
          if core.counters.phase1 {
              let mut flags = self.obs_pass_flags | 0x80; // ENDED_BY_INTERRUPT
              if self.obs_pass_draws == 0 {
-@@ -4313,6 +4406,9 @@ impl RenderCommandEncoder {
+@@ -4409,6 +4502,9 @@ impl RenderCommandEncoder {
      }
  
      fn end(&mut self) {
@@ -360,7 +360,7 @@ index cfe25467c..e3062341d 100644
          let Some(mut building) = self.building.take() else {
              return;
          };
-@@ -5077,7 +5173,7 @@ mod opt_pf_tests {
+@@ -5247,7 +5343,7 @@ mod opt_pf_tests {
              ]
          );
          let snap = sim.counters.phase1_pf_exec_snapshot();
@@ -369,7 +369,7 @@ index cfe25467c..e3062341d 100644
      }
  
      #[test]
-@@ -5114,7 +5210,7 @@ mod opt_pf_tests {
+@@ -5284,7 +5380,7 @@ mod opt_pf_tests {
          let ends = sim.ops.iter().filter(|op| matches!(op, VkOp::EndRendering)).count();
          assert_eq!(begins, 2);
          assert_eq!(ends, 2);
@@ -378,7 +378,7 @@ index cfe25467c..e3062341d 100644
      }
  
      #[test]
-@@ -5267,3 +5363,198 @@ mod opt_pf_tests {
+@@ -5437,3 +5533,198 @@ mod opt_pf_tests {
          assert_eq!(sim.counters.phase1_pf_exec_snapshot()[1], 1); // E1+E2 fused, E3 separate
      }
  }
@@ -577,16 +577,3 @@ index cfe25467c..e3062341d 100644
 +        assert_eq!(snap[8], 0);
 +    }
 +}
-diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 6bbf08196..a7f164563 100644
---- a/crates/metal2vulkan/tests/api_signatures.tsv
-+++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -5974,7 +5974,7 @@ method	metal2vulkan-runtime::Counters::metrics	pub fn metrics(&self) -> Metrics
- method	metal2vulkan-runtime::Counters::over_copy_kinds	pub fn over_copy_kinds(&self, from: usize) -> Vec<OverCopyKind>
- method	metal2vulkan-runtime::Counters::phase1_im_snapshot	pub fn phase1_im_snapshot(&self) -> Option<[u64; 64]>
- method	metal2vulkan-runtime::Counters::phase1_im_top16	pub fn phase1_im_top16(&self) -> Vec<[u64; 16]>
--method	metal2vulkan-runtime::Counters::phase1_pf_exec_snapshot	pub fn phase1_pf_exec_snapshot(&self) -> [u64; 6]
-+method	metal2vulkan-runtime::Counters::phase1_pf_exec_snapshot	pub fn phase1_pf_exec_snapshot(&self) -> [u64; 9]
- method	metal2vulkan-runtime::Counters::phase1_pf_snapshot	pub fn phase1_pf_snapshot(&self) -> Option<[u64; 12]>
- method	metal2vulkan-runtime::Counters::phase1_runtime_extras	pub fn phase1_runtime_extras(&self) -> [u64; 2]
- method	metal2vulkan-runtime::Counters::phase1_snapshot	pub fn phase1_snapshot(&self) -> Option<[u64; 63]>

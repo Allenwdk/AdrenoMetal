@@ -1,9 +1,9 @@
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 1f7ad1f14..2d96895fc 100644
+index 53f9db45cdc70e23e7c16b5ca8422b698881a80d..0d87a6123915bc60abaf8e33ced09a37cddd1d82 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -220,6 +220,9 @@ pub(crate) struct Building {
-     bound: Option<vk::Pipeline>,
+@@ -261,6 +261,9 @@ pub(crate) struct Building {
+     views: crate::bound::Held,
      /// The graphics pipeline bound in the current segment's command buffer.
      drawn: Option<vk::Pipeline>,
 +    /// Last `vkCmdSetAttachmentFeedbackLoopEnableEXT` aspect mask recorded in the current
@@ -12,23 +12,23 @@ index 1f7ad1f14..2d96895fc 100644
      /// The push constant bytes the current segment's command buffer holds.
      pushed: Pushed,
      /// The current segment wrote memory the host may read: its end barrier reaches the host.
-@@ -444,6 +447,7 @@ impl CommandBuffer {
-                         args_unordered: false,
+@@ -503,6 +506,7 @@ impl CommandBuffer {
                          bound: None,
+                         views: crate::bound::Held::default(),
                          drawn: None,
 +                        feedback_loop: None,
                          pushed: Pushed::default(),
                          host_written: false,
                          vertex: Vec::new(),
-@@ -1040,6 +1044,7 @@ impl Building {
-         self.last().command = Some(command);
+@@ -1145,6 +1149,7 @@ impl Building {
          self.bound = None;
+         self.views.unbound();
          self.drawn = None;
 +        self.feedback_loop = None;
          self.pushed = Pushed::default();
          self.vertex.clear();
          Ok(command)
-@@ -1374,6 +1379,16 @@ impl Building {
+@@ -1547,6 +1552,16 @@ impl Building {
          (needed, first)
      }
  
@@ -45,7 +45,7 @@ index 1f7ad1f14..2d96895fc 100644
      /// Whether vertex buffer `binding` needs binding to `buffer` at `offset` in the current
      /// command buffer: it holds another binding there, or none. It is bound so from now.
      pub(crate) fn vertex_needed(&mut self, binding: u32, buffer: vk::Buffer, offset: u64) -> bool {
-@@ -1453,6 +1468,12 @@ impl Building {
+@@ -1626,6 +1641,12 @@ impl Building {
          self.pushed = Pushed::default();
      }
  
@@ -58,7 +58,7 @@ index 1f7ad1f14..2d96895fc 100644
      /// Keeps `block` until the command buffer retires.
      pub(crate) fn keep_block(&mut self, block: &Arc<Block>) {
          let blocks = &mut self.gpu.blocks;
-@@ -1934,3 +1955,47 @@ impl Drop for CbInner {
+@@ -2140,3 +2161,47 @@ impl Drop for CbInner {
          }
      }
  }
@@ -107,10 +107,10 @@ index 1f7ad1f14..2d96895fc 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 11cdfaff3..b35f200f7 100644
+index 8edf1f27202f9a19b19cc4a4484d1e31341b8ab1..3593ac4cc176f54aefb50b02d84a3bfb01122749 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -238,6 +238,24 @@ fn role(core: &Arc<Core>) -> Role {
+@@ -242,6 +242,24 @@ fn role(core: &Arc<Core>) -> Role {
      }
  }
  
@@ -135,7 +135,7 @@ index 11cdfaff3..b35f200f7 100644
  /// The device itself: what the runtime's threads, every block and every object a command buffer
  /// keeps hold.
  pub(crate) struct Core {
-@@ -264,6 +282,9 @@ pub(crate) struct Core {
+@@ -273,6 +291,9 @@ pub(crate) struct Core {
      /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
      /// with the image in the feedback layout.
      pub(crate) feedback_loop: bool,
@@ -145,7 +145,7 @@ index 11cdfaff3..b35f200f7 100644
      /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
      /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
      pub(crate) fault: Option<ash::ext::device_fault::Device>,
-@@ -640,7 +661,7 @@ impl Device {
+@@ -684,7 +705,7 @@ impl Device {
          let listed = unsafe { vk_instance.enumerate_device_extension_properties(raw) }
              .map_err(Error::vulkan("vkEnumerateDeviceExtensionProperties"))?;
          // SAFETY: as for the floor check.
@@ -154,7 +154,7 @@ index 11cdfaff3..b35f200f7 100644
              extension::choose(
                  vk_instance,
                  raw,
-@@ -649,6 +670,38 @@ impl Device {
+@@ -693,6 +714,38 @@ impl Device {
                  &options.extensions,
              )
          };
@@ -193,7 +193,7 @@ index 11cdfaff3..b35f200f7 100644
          let pointers: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
          let mut info = vk::DeviceCreateInfo::default()
              .queue_create_infos(std::slice::from_ref(&queue_info))
-@@ -666,6 +719,25 @@ impl Device {
+@@ -710,6 +763,25 @@ impl Device {
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          let device = unsafe { crate::tests::layouts::recorded(vk_instance, device) };
          drop(links);
@@ -219,7 +219,7 @@ index 11cdfaff3..b35f200f7 100644
          let mut vulkan11 = vk::PhysicalDeviceVulkan11Properties::default();
          let mut vulkan12 = vk::PhysicalDeviceVulkan12Properties::default();
          let mut vulkan13 = vk::PhysicalDeviceVulkan13Properties::default();
-@@ -810,6 +882,7 @@ impl Device {
+@@ -860,6 +932,7 @@ impl Device {
              ticks,
              calibrated,
              feedback_loop: capabilities.feedback_loop,
@@ -227,7 +227,7 @@ index 11cdfaff3..b35f200f7 100644
              fault,
              indirect,
              attachment_reads: capabilities.attachment_reads,
-@@ -1785,3 +1858,42 @@ impl Drop for Core {
+@@ -1851,3 +1924,42 @@ impl Drop for Core {
          }
      }
  }
@@ -271,10 +271,10 @@ index 11cdfaff3..b35f200f7 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 188288057..73bc8c001 100644
+index 8d9480c8f7f4cd6d183b4f02fa77d004ba031668..6cb0a93826468b7a4c091ed3a81449e6cc2a1519 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1252,10 +1252,10 @@ impl RenderCompiled {
+@@ -1283,10 +1283,10 @@ impl RenderCompiled {
              core: Arc::clone(core),
              stages,
              fixed: Fixed::of(&pipeline),
@@ -289,7 +289,7 @@ index 188288057..73bc8c001 100644
              primary: Main::default(),
              named: named.map(|list| (list, Main::default())),
              later: Mutex::new(Vec::new()),
-@@ -1466,6 +1466,11 @@ impl RenderCompiled {
+@@ -1523,6 +1523,11 @@ impl RenderCompiled {
                      .discard
                      .then_some(vk::DynamicState::RASTERIZER_DISCARD_ENABLE),
              )
@@ -301,7 +301,7 @@ index 188288057..73bc8c001 100644
              .collect();
          let dynamic_states = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
          let mut rendering = vk::PipelineRenderingCreateInfo::default()
-@@ -1677,3 +1682,16 @@ impl crate::kept::Handle for RenderPipelineState {
+@@ -1785,3 +1790,16 @@ impl crate::kept::Handle for RenderPipelineState {
          Arc::as_ptr(&object.inner) as *const () as usize
      }
  }
@@ -319,10 +319,10 @@ index 188288057..73bc8c001 100644
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index d9b98c3cd..a33aac509 100644
+index 27335fe0958fc0ac05d86af18772bf81f722d41b..b1ab225a5d0cfde22242796aa8c46914214279fe 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -2593,6 +2593,7 @@ impl RenderCommandEncoder {
+@@ -2678,6 +2678,7 @@ impl RenderCommandEncoder {
          let pipeline = compiled.pipeline(topology, self.raster)?;
          let discards = compiled.discards();
          let writes_memory = draws.writes_memory;
@@ -330,7 +330,7 @@ index d9b98c3cd..a33aac509 100644
          let building = (self.building.as_ref())
              .expect("an encoder holds its command buffer's recording until it ends");
          // An execution's shape and its preprocess region, before anything is recorded.
-@@ -2666,6 +2667,16 @@ impl RenderCommandEncoder {
+@@ -2751,6 +2752,16 @@ impl RenderCommandEncoder {
              && (commands
                  || (self.pipeline.as_ref())
                      .is_some_and(|state| state.inner.compiled.draws.reads_unbound));
@@ -347,10 +347,10 @@ index d9b98c3cd..a33aac509 100644
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
          if unslotted {
-@@ -2724,6 +2735,10 @@ impl RenderCommandEncoder {
-             self.push_filled = !commands;
+@@ -2813,6 +2824,10 @@ impl RenderCommandEncoder {
+         if bits.is_some() {
+             self.dirty &= !(DEPTH | STENCIL | REFERENCE);
          }
-         let push = !self.push.is_empty() && building.push_needed(&self.push);
 +        let emit_feedback = self
 +            .core
 +            .feedback_loop_dynamic
@@ -358,7 +358,7 @@ index d9b98c3cd..a33aac509 100644
          let core = &*self.core;
          let command = self.command;
          // SAFETY: the command buffer is inside the pass's rendering, which the pipeline renders
-@@ -2751,6 +2766,11 @@ impl RenderCommandEncoder {
+@@ -2840,6 +2855,11 @@ impl RenderCommandEncoder {
                  }
              }
              self.record_state(topology, restart, hidden);
@@ -370,19 +370,19 @@ index d9b98c3cd..a33aac509 100644
              // A mode's query begins at its first draw, after what that draw ended the rendering
              // to record first: the command buffer is inside the pass's rendering, and keeps the
              // query's pool until it retires.
-@@ -2905,6 +2925,7 @@ impl RenderCommandEncoder {
+@@ -3020,6 +3040,7 @@ impl RenderCommandEncoder {
              building.keep_block(buffer.records());
              building.keep_executed(executed);
              building.pushes_lost();
 +            building.feedback_loop_lost();
          }
-         if self.facts.levels {
-             building.count(Metric::LevelFieldCommands);
+         // After a draw by bits, the push bytes keep every fragment again, and the next draw
+         // records the encoder's tests and reference where they differ from the last draw's.
 diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
-index 6603c407b..7a6f27dcf 100644
+index 406179311213aba18318a527b479f29dd349e50c..be2bb0c29249837ccedcd5adafc8b04b3b490b10 100644
 --- a/crates/metal2vulkan-runtime/src/tests/draw.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
-@@ -3051,10 +3051,10 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+@@ -3082,10 +3082,10 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
          let own = descriptor(&library, "own_pixel_fragment", PixelFormat::RGBA8Unorm);
          each_device("loop_flags", |name, _, device| {
              let looped = device.core().feedback_loop;

@@ -1,8 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 91ac2bb20..b9dc55a1f 100644
+index fb2d45c3c6c121d3555db736471e48d63700402e..c2f132aabf90c9d03b16140e78a0e927bee42f54 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -6259,35 +6259,98 @@ mod m47_opt_tests {
+@@ -6469,35 +6469,98 @@ mod m47_opt_tests {
  
      #[test]
      fn over_seed_state_lifecycle_and_invalidation() {
@@ -124,7 +124,7 @@ index 91ac2bb20..b9dc55a1f 100644
          let mut unknown_desc = crate::TextureDescriptor::new(
              crate::TextureType::Type2D,
              crate::PixelFormat::BGRA8Unorm,
-@@ -6299,53 +6362,7 @@ mod m47_opt_tests {
+@@ -6509,53 +6572,7 @@ mod m47_opt_tests {
          assert!(resolved_unknown.intersects(
              crate::TextureUsage::RENDER_TARGET | crate::TextureUsage::SHADER_WRITE
          ));
@@ -179,10 +179,10 @@ index 91ac2bb20..b9dc55a1f 100644
      fn stack_barriers_inline_and_spill() {
          let mut sb = StackBarriers::new();
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index e03a08ad4..2abb56bfd 100644
+index 02a2264c40faf75ad4f9b0e87777123e35ecdf69..42f846ad03d3c5e3fd70e63ef1ff39d27a37ff6c 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -2641,6 +2641,7 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+@@ -2814,6 +2814,7 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
      order_fills(core, &uploads);
      // What the uploads wrote is visible to every command after them, and to the host once the
      // submission completes: one barrier, at the end of the last.
@@ -190,7 +190,7 @@ index e03a08ad4..2abb56bfd 100644
      if let Some((last, earlier)) = uploads.split_last_mut() {
          for upload in earlier {
              times::end_own(device, upload.command, upload.stamps);
-@@ -2664,7 +2665,7 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+@@ -2837,7 +2838,7 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
          };
          for (img, st, tag, gpu_gen) in &seed_uploads {
              if overs.iter().any(|c| c.image == *img) {
@@ -199,7 +199,7 @@ index e03a08ad4..2abb56bfd 100644
              }
          }
          last.im_upload_bytes = last.im_upload_bytes.saturating_add(im_upload);
-@@ -2896,8 +2897,21 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+@@ -3068,8 +3069,21 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
                  break;
              }
          }
@@ -222,10 +222,10 @@ index e03a08ad4..2abb56bfd 100644
          Ok(()) => {
              // A command buffer that presents a drawable is scheduled now that the submission that
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 7a03a20c4..d1a717766 100644
+index 310ed573eda162e28351e42e1fd1d713bc8b2315..70c57b8a8f1bfa4ec682ae2b1dac895c0c4df784 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -216,15 +216,17 @@ pub struct Texture {
+@@ -217,15 +217,17 @@ pub struct Texture {
  ///   bit 63     : valid flag (1 once `set_seed` has been called)
  ///   bits 62..32: 31-bit invalidation generation (bumped by `invalidate()`, rejects async submit ABA)
  ///   bits 31..0 : host `IOSurfaceGetSeed()` value
@@ -249,7 +249,7 @@ index 7a03a20c4..d1a717766 100644
  }
  
  impl OverSeedState {
-@@ -232,117 +234,74 @@ impl OverSeedState {
+@@ -233,117 +235,74 @@ impl OverSeedState {
      const GEN_MASK: u64 = 0x7fff_ffffu64 << 32;
      const SEED_MASK: u64 = 0xffff_ffffu64;
  
@@ -403,7 +403,7 @@ index 7a03a20c4..d1a717766 100644
          }
      }
  }
-@@ -2047,10 +2006,7 @@ impl Device {
+@@ -2081,10 +2040,7 @@ impl Device {
              place,
              over_seed: named.as_ref().and_then(|n| match &n.form {
                  Form::Copied(_) => n.buffer.host_import_range().map(|(mem, _, _, _)| {

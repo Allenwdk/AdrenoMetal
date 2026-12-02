@@ -1,7 +1,8 @@
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 6ac9d9217cd7062d880bf7785607f5e738570436..eb0f96d95b44d638f46aca48f48eab81cecadcb0 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -196,6 +196,17 @@
+@@ -197,6 +197,17 @@ const MAX_VIEWPORTS: usize = 16;
  /// the stencil test. A setter marks its state only where the value it sets differs from the one
  /// it replaces, and a draw records of the depth and stencil tests only the fields that differ from
  /// the ones the encoder last recorded.
@@ -19,7 +20,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
  const VIEWPORT: u32 = 1;
  const CULL: u32 = 2;
  const FRONT: u32 = 4;
-@@ -1308,6 +1319,16 @@
+@@ -1358,6 +1369,16 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -36,7 +37,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
      /// `setViewport:`. Metal's default covers Metal's render area with the depth range `[0, 1]`. A
      /// viewport of no width or height draws nothing, as Metal's; so does one whose origin's x is
      /// NaN, as plain Metal draws nothing through it. A negative height flips the draw, as Metal's.
-@@ -1317,6 +1338,9 @@
+@@ -1367,6 +1388,9 @@ impl RenderCommandEncoder {
      /// the device's `maxViewportDimensions` and `viewportBoundsRange`.
      pub fn set_viewport(&mut self, viewport: Viewport) -> Result<(), Error> {
          let v = self.checked(viewport)?;
@@ -46,7 +47,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
          self.viewports[0] = v;
          self.viewports_set(1);
          Ok(())
-@@ -1384,19 +1408,29 @@
+@@ -1434,19 +1458,29 @@ impl RenderCommandEncoder {
      /// which Metal's validation stops, is cut to it, as plain Metal cuts it; the pass's load and
      /// store reach past it to 32-pixel rounding (`RenderPassDescriptor::render_target_width`).
      pub fn set_scissor_rect(&mut self, rect: ScissorRect) {
@@ -77,7 +78,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
          self.winding = winding;
          self.dirty |= FRONT;
      }
-@@ -1511,7 +1545,7 @@
+@@ -1561,7 +1595,7 @@ impl RenderCommandEncoder {
      /// header declares; the encoder's mode is unchanged.
      pub fn set_triangle_fill_mode(&mut self, mode: TriangleFillMode) -> Result<(), Error> {
          let profile = self.core.translator.profile();
@@ -86,7 +87,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
              (TriangleFillMode::Fill, _) => false,
              (TriangleFillMode::Lines, Ok(_)) => true,
              _ => {
-@@ -1520,6 +1554,10 @@
+@@ -1570,6 +1604,10 @@ impl RenderCommandEncoder {
                  }))
              }
          };
@@ -97,7 +98,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
          Ok(())
      }
  
-@@ -1698,6 +1736,15 @@
+@@ -1752,6 +1790,15 @@ impl RenderCommandEncoder {
          for (at, viewport) in checked.iter_mut().zip(viewports) {
              *at = self.checked(*viewport)?;
          }
@@ -113,14 +114,13 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
          self.viewports = checked;
          self.viewports_set(viewports.len());
          Ok(())
-@@ -1714,9 +1761,17 @@
+@@ -1768,9 +1815,17 @@ impl RenderCommandEncoder {
                  kind: DrawKind::Viewports,
              }));
          }
 +        let mut cut = self.scissors;
          for (at, rect) in rects.iter().enumerate() {
 -            self.scissors[at] = self.cut(*rect);
--        }
 +            cut[at] = self.cut(*rect);
 +        }
 +        if fe_dedup_enabled()
@@ -128,12 +128,12 @@ diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vu
 +            && self.scissors[..rects.len()] == cut[..rects.len()]
 +        {
 +            return Ok(());
-+        }
+         }
 +        self.scissors = cut;
          self.scissor_count = rects.len();
          self.dirty |= VIEWPORT;
          Ok(())
-@@ -4247,3 +4302,34 @@
+@@ -4417,3 +4472,34 @@ pub(crate) fn viewport_pixels(v: &Viewport, extent: [u32; 2]) -> [[u32; 2]; 2] {
          axis(v.origin_y, v.height, extent[1]),
      ]
  }
